@@ -16,6 +16,7 @@ import (
 
 	"quant/internal/domain/entity"
 	intadapter "quant/internal/integration/adapter"
+	"quant/internal/integration/remote"
 )
 
 // githubLatestReleaseURL returns the latest published release for the repo.
@@ -97,16 +98,12 @@ func (c *updateController) CheckForUpdate() (*entity.UpdateInfo, error) {
 	}, nil
 }
 
-// PerformUpdate upgrades the app via Homebrew. This mirrors the auto-update path
-// in infra.Run but runs on demand and surfaces failures with brew output.
+// PerformUpdate upgrades the app via Homebrew, emitting "update:progress"
+// events as it goes so the UI can show a progress bar.
 func (c *updateController) PerformUpdate() error {
-	if out, err := exec.Command("brew", "update").CombinedOutput(); err != nil {
-		return fmt.Errorf("brew update failed: %s", strings.TrimSpace(string(out)))
-	}
-	if out, err := exec.Command("brew", "upgrade", "quant").CombinedOutput(); err != nil {
-		return fmt.Errorf("brew upgrade failed: %s", strings.TrimSpace(string(out)))
-	}
-	return nil
+	return UpgradeQuant(func(p entity.UpdateProgress) {
+		remote.Emit(c.ctx, "update:progress", p)
+	})
 }
 
 // Restart relaunches the app so the upgraded binary takes effect, then quits the

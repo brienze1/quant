@@ -13,6 +13,7 @@ import type {
   JobGroup,
   Changelog,
   UpdateInfo,
+  UpdateProgress,
   CreateRepoRequest,
   CreateTaskRequest,
   CreateSessionRequest,
@@ -664,6 +665,17 @@ const UPDATE_CTRL = "updateController";
 
 export function checkForUpdate(): Promise<UpdateInfo> {
   return callGo(PKG, UPDATE_CTRL, "CheckForUpdate");
+}
+
+/**
+ * Subscribe to upgrade progress ("update:progress"), emitted while
+ * performUpdate runs. Returns an unsubscribe function.
+ */
+export function onUpdateProgress(handler: (p: UpdateProgress) => void): () => void {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const w = window as any;
+  if (!w?.runtime?.EventsOn) return () => {};
+  return w.runtime.EventsOn("update:progress", handler) as () => void;
 }
 
 export function performUpdate(): Promise<void> {
