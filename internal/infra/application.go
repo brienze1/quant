@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -225,8 +224,9 @@ func Run(assets embed.FS, changelogData []byte) error {
 	cfg, _ := configPersistence.LoadConfig()
 	if cfg != nil && cfg.AutoUpdate {
 		go func() {
-			exec.Command("brew", "update").Run()
-			exec.Command("brew", "upgrade", "quant").Run()
+			if err := controller.UpgradeQuant(nil); err != nil {
+				fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
+			}
 		}()
 	}
 

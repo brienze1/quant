@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Config, Repo, Shortcut, RemoteStatus, UpdateInfo } from "../types";
+import type { Config, Repo, Shortcut, RemoteStatus, UpdateInfo, UpdateProgress } from "../types";
 import * as api from "../api";
 import type { VoiceConfig, VoiceRuntimeStatus, VoiceRuntimeEvent } from "../types";
 import { ThemeSettings } from "./ThemeSettings";
@@ -266,6 +266,27 @@ function UpdateChecker() {
   const [state, setState] = useState<UpdateState>("idle");
   const [info, setInfo] = useState<UpdateInfo | null>(null);
   const [message, setMessage] = useState("");
+  const [progress, setProgress] = useState<UpdateProgress | null>(null);
+  // What the bar shows. Jumps to each milestone the backend reports and creeps
+  // slowly in between, because brew goes quiet for minutes while it builds.
+  const [shownPct, setShownPct] = useState(0);
+
+  useEffect(() => {
+    if (state !== "updating") return;
+    let target = 0;
+    const off = api.onUpdateProgress((p) => {
+      target = p.percent;
+      setProgress(p);
+      setShownPct((cur) => Math.max(cur, p.percent));
+    });
+    const creep = setInterval(() => {
+      setShownPct((cur) => (cur < target ? target : Math.max(cur, Math.min(cur + 0.4, target + 14, 94))));
+    }, 1000);
+    return () => {
+      off();
+      clearInterval(creep);
+    };
+  }, [state]);
 
   const check = useCallback(async () => {
     setState("checking");
@@ -283,6 +304,8 @@ function UpdateChecker() {
   const doUpdate = useCallback(async () => {
     setState("updating");
     setMessage("");
+    setProgress(null);
+    setShownPct(0);
     try {
       await api.performUpdate();
       setState("updated");
@@ -301,7 +324,7 @@ function UpdateChecker() {
     }
   }, []);
 
-  let description: string;
+  let description: React.ReactNode;
   switch (state) {
     case "checking":
       description = "checking for updates…";
@@ -313,13 +336,29 @@ function UpdateChecker() {
       description = `version ${info?.latestVersion} is available — you're on ${info?.currentVersion}`;
       break;
     case "updating":
-      description = "updating via homebrew — this can take a few minutes, don't quit quant";
+      description = (
+        <>
+          {progress?.stage ?? "starting"} — this can take a few minutes, don't quit quant
+          {progress?.line && (
+            <span
+              title={progress.line}
+              style={{ display: "block", fontFamily: "var(--mono)", fontSize: 10.5, marginTop: 3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            >
+              {progress.line}
+            </span>
+          )}
+        </>
+      );
       break;
     case "updated":
       description = "update installed — restart quant to apply the new version";
       break;
     case "error":
-      description = `error: ${message || "something went wrong"}`;
+      description = (
+        <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+          error: {message || "something went wrong"}
+        </span>
+      );
       break;
     default:
       description = "check whether a newer version of quant is available";
@@ -331,7 +370,7 @@ function UpdateChecker() {
       right = <Button variant="primary" size="sm" onClick={doUpdate}>update now</Button>;
       break;
     case "updating":
-      right = <SmallButton label="updating…" onClick={() => {}} disabled />;
+      right = <UpdateProgressButton percent={shownPct} />;
       break;
     case "updated":
       right = <Button variant="primary" size="sm" onClick={restart}>restart now</Button>;
@@ -344,6 +383,55 @@ function UpdateChecker() {
   }
 
   return <SettingRow label="software updates" description={description} right={right} />;
+}
+
+/** The update button while an upgrade runs: the button itself fills up. */
+function UpdateProgressButton({ percent }: { percent: number }) {
+  const pct = Math.max(0, Math.min(100, Math.round(percent)));
+  return (
+    <div
+      role="progressbar"
+      aria-label="updating quant"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={pct}
+      style={{
+        position: "relative",
+        width: 132,
+        height: 28,
+        borderRadius: 7,
+        overflow: "hidden",
+        background: "var(--panel-3)",
+        border: "1px solid var(--border-2)",
+      }}
+    >
+      <div
+        style={{
+          position: "absolute",
+          inset: 0,
+          width: `${pct}%`,
+          background: "var(--accent)",
+          opacity: 0.35,
+          transition: "width 600ms ease",
+        }}
+      />
+      <span
+        style={{
+          position: "relative",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          height: "100%",
+          fontSize: 11.5,
+          fontWeight: 500,
+          color: "var(--fg)",
+          fontVariantNumeric: "tabular-nums",
+        }}
+      >
+        updating… {pct}%
+      </span>
+    </div>
+  );
 }
 
 function GeneralTab({ config, update }: TabProps) {
@@ -1299,7 +1387,7 @@ function DangerSection({ children }: { children: React.ReactNode }) {
   );
 }
 
-function SettingRow({ label, description, right }: { label: string; description: string; right: React.ReactNode }) {
+function SettingRow({ label, description, right }: { label: string; description: React.ReactNode; right: React.ReactNode }) {
   const isMobile = useIsMobile();
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 16, padding: "13px 16px", borderBottom: "1px solid var(--border-2)", ...(isMobile ? ({ flexDirection: "column", alignItems: "stretch", gap: 10 } as React.CSSProperties) : {}) }}>

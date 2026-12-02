@@ -614,3 +614,12 @@ export interface UpdateInfo {
   releaseNotes: string;
   releaseUrl: string;
 }
+
+/** One step of an in-progress upgrade ("update:progress" event). */
+export interface UpdateProgress {
+  /** Milestone estimate, 0-100. Never moves backwards. */
+  percent: number;
+  stage: string;
+  /** Latest line of brew output. */
+  line: string;
+}
