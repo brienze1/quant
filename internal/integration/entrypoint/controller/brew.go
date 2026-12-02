@@ -61,16 +61,16 @@ func brewEnv(brew string) []string {
 	return append(env,
 		"PATH="+path,
 		"HOMEBREW_NO_ENV_HINTS=1",
-		"HOMEBREW_NO_INSTALL_CLEANUP=1",
 	)
 }
 
 // upgradeMilestones map brew output to progress. Matched case-insensitively
 // against each line, in the order `brew upgrade --verbose quant` goes
 // through them: upgrade the formula's dependencies, fetch the source, then
-// the formula's three `system` calls. Without --verbose brew prints none of
-// those calls — only "==> Installing" and then minutes of silence — and it
-// prints a 🍺 after every DEPENDENCY it pours, so 🍺 is no sign of the end.
+// the formula's three `system` calls. --verbose adds the build's own output
+// between those steps, so the line shown under the bar keeps moving during
+// the minutes-long wails build. Brew prints a 🍺 after every DEPENDENCY it
+// pours, so only quant's own 🍺 line counts as nearly done.
 var upgradeMilestones = []struct {
 	match   string
 	percent int
@@ -83,6 +83,7 @@ var upgradeMilestones = []struct {
 	{"go install", 40, "installing build tools"},
 	{"npm install", 55, "installing frontend dependencies"},
 	{"wails build", 70, "building quant"},
+	{"/cellar/quant/", 90, "finishing up"}, // quant's own 🍺 line
 	{"==> summary", 90, "finishing up"},
 	{"==> cleanup", 90, "finishing up"},
 	{"==> caveats", 92, "finishing up"},

@@ -62,6 +62,7 @@ case "$1" in
     echo "==> go install github.com/wailsapp/wails/v2/cmd/wails@latest"
     echo "==> npm install --legacy-peer-deps"
     echo "==> /tmp/go/bin/wails build"
+    echo "🍺  /opt/homebrew/Cellar/quant/3.1.74: 12 files, 107.3MB, built in 2 minutes 25 seconds"
     echo "==> Cleanup"
     echo "==> Upgraded 1 requested outdated package"
     ;;
