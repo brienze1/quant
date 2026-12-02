@@ -109,3 +109,31 @@ func TestGetOutputShortLogIsUntouched(t *testing.T) {
 		t.Errorf("a log inside the replay window should be returned verbatim, got %q", out)
 	}
 }
+
+func TestGetOutputTailStartsOnALineBoundary(t *testing.T) {
+	dir := t.TempDir()
+	m := &processManager{processes: make(map[string]*claudeProcess), outputDir: dir}
+
+	// Lay the log out so the replay cut falls 5 bytes into "\x1b[38;5;246m".
+	const lead = 1000
+	sgr := "\x1b[38;5;246mgrey\x1b[0m\r\n"
+	marker := "after-cut\r\n"
+	head := strings.Repeat("x", lead-5) + sgr + marker
+	total := int(maxReplayBytes) + lead
+	body := head + strings.Repeat("y", total-len(head)-2) + "\r\n"
+	if err := os.WriteFile(filepath.Join(dir, "s3.log"), []byte(body), 0644); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+
+	out, err := m.GetOutput("s3")
+	if err != nil {
+		t.Fatalf("GetOutput: %v", err)
+	}
+	text := string(out)
+	if strings.Contains(text, "246mgrey") {
+		t.Errorf("replay starts inside an escape sequence: %q", text[:min(120, len(text))])
+	}
+	if !strings.Contains(text, "after-cut") {
+		t.Error("replay dropped the first whole line after the cut")
+	}
+}

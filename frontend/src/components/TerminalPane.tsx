@@ -1,11 +1,13 @@
-import { useEffect, useRef, useCallback } from "react";
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
+import { useEffect, useRef } from "react";
 import "@xterm/xterm/css/xterm.css";
 import type { Session, Config } from "../types";
-import * as api from "../api";
 import { terminalIO } from "../terminal/terminalInput";
-import { getLiveFontSize } from "../terminal/fontSize";
+import {
+  attachTerminal,
+  buildTheme,
+  detachTerminal,
+  type TermEntry,
+} from "../terminal/terminalRegistry";
 import { useTheme } from "../theme";
 
 interface TerminalPaneProps {
@@ -34,75 +36,69 @@ export function TerminalPane({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const termContainerRef = useRef<HTMLDivElement>(null);
   const thumbRef = useRef<HTMLDivElement>(null);
-  const termRef = useRef<Terminal | null>(null);
-  const fitAddonRef = useRef<FitAddon | null>(null);
-  const startedRef = useRef(false);
+  // The session's terminal while this pane shows it. The terminal itself is
+  // owned by the registry and outlives the pane — see terminalRegistry.ts.
+  const entryRef = useRef<TermEntry | null>(null);
   const sessionIdRef = useRef(session.id);
   const autoScrollRef = useRef(autoScroll);
-  const isWritingRef = useRef(false);
-  // Cancels any in-flight touch-scroll momentum loop. Reassigned inside the
-  // touch-scrolling setup below; must be called before every
-  // `termRef.current.dispose()` so a live rAF never drives a disposed terminal.
-  const cancelMomentumRef = useRef<() => void>(() => {});
+  const themeRef = useRef(tc);
+  const onAutoScrollChangeRef = useRef(onAutoScrollChange);
 
   sessionIdRef.current = session.id;
   autoScrollRef.current = autoScroll;
+  themeRef.current = tc;
+  onAutoScrollChangeRef.current = onAutoScrollChange;
+  if (entryRef.current) entryRef.current.autoScroll = autoScroll;
 
-  const initTerminal = useCallback(() => {
-    if (!termContainerRef.current) return;
+  useEffect(() => {
+    if (!termConfig) return;
+    const container = termContainerRef.current;
+    if (!container) return;
 
-    if (termRef.current) {
-      cancelMomentumRef.current();
-      termRef.current.dispose();
-      termRef.current = null;
+    const entry = attachTerminal(
+      session,
+      isArchived,
+      termConfig,
+      buildTheme(themeRef.current as unknown as Record<string, string>, isArchived),
+      container,
+    );
+    entryRef.current = entry;
+    entry.autoScroll = autoScrollRef.current;
+    const { term, fit } = entry;
+    let alive = true;
+    const cleanups: (() => void)[] = [];
+
+    // Size the grid to this pane. If it differs from the size the terminal
+    // had, xterm reflows and its onResize tells the PTY, so the agent redraws
+    // at the new width — exactly what a resized native terminal does.
+    try {
+      fit.fit();
+    } catch {
+      // Pane not laid out yet; the ResizeObserver below fits it once it is.
     }
+    // The PTY may still be at a size from before (or have never heard one):
+    // sync it explicitly. terminalIO drops it when it is already current.
+    if (!isArchived) terminalIO.sendResize(session.id, term.rows, term.cols);
+    term.refresh(0, term.rows - 1);
+    if (autoScrollRef.current) term.scrollToBottom();
 
-    const fitAddon = new FitAddon();
-    fitAddonRef.current = fitAddon;
-
-    const cfg = termConfig;
-    const term = new Terminal({
-      cursorBlink: isArchived ? false : (cfg?.cursorBlink ?? true),
-      cursorStyle: (cfg?.cursorStyle as "block" | "underline" | "bar") ?? "block",
-      disableStdin: isArchived,
-      fontFamily: cfg?.fontFamily ? `'${cfg.fontFamily}', 'Menlo', 'Monaco', monospace` : "'JetBrains Mono', 'Menlo', 'Monaco', monospace",
-      fontSize: getLiveFontSize() ?? cfg?.fontSize ?? 13,
-      lineHeight: cfg?.lineHeight ?? 1.2,
-      scrollback: cfg?.scrollbackLines ?? 10000,
-      theme: {
-        background: tc.termBg,
-        foreground: tc.termFg,
-        cursor: isArchived ? tc.bg : tc.termCursor,
-        selectionBackground: tc.selectionBg,
-        black: tc.termBlack,
-        red: tc.termRed,
-        green: tc.termGreen,
-        yellow: tc.termYellow,
-        blue: tc.termBlue,
-        magenta: tc.termMagenta,
-        cyan: tc.termCyan,
-        white: tc.termWhite,
-        brightBlack: tc.termBrightBlack,
-        brightRed: tc.termBrightRed,
-        brightGreen: tc.termBrightGreen,
-        brightYellow: tc.termBrightYellow,
-        brightBlue: tc.termBrightBlue,
-        brightMagenta: tc.termBrightMagenta,
-        brightCyan: tc.termBrightCyan,
-        brightWhite: tc.termBrightWhite,
-      },
-      allowProposedApi: true,
-    });
-
-    term.loadAddon(fitAddon);
-    term.open(termContainerRef.current);
-    fitAddon.fit();
-    termRef.current = term;
+    const syncAutoScroll = (isAtBottom: boolean) => {
+      if (!isAtBottom && autoScrollRef.current) {
+        autoScrollRef.current = false;
+        entry.autoScroll = false;
+        onAutoScrollChangeRef.current(false);
+      }
+      if (isAtBottom && !autoScrollRef.current) {
+        autoScrollRef.current = true;
+        entry.autoScroll = true;
+        onAutoScrollChangeRef.current(true);
+      }
+    };
 
     // Hide native scrollbar: push xterm-viewport 20px wider so the scrollbar
     // falls outside .xterm which has overflow:hidden — then overlay custom thumb
+    const viewport = term.element?.querySelector(".xterm-viewport") as HTMLElement | null;
     const updateThumb = () => {
-      const viewport = termContainerRef.current?.querySelector(".xterm-viewport") as HTMLElement | null;
       const thumb = thumbRef.current;
       if (!viewport || !thumb) return;
       const ratio = viewport.clientHeight / viewport.scrollHeight;
@@ -111,60 +107,33 @@ export function TerminalPane({
       thumb.style.height = `${Math.max(ratio * viewport.clientHeight, 24)}px`;
       thumb.style.top = `${(viewport.scrollTop / viewport.scrollHeight) * viewport.clientHeight}px`;
     };
-    const viewport = termContainerRef.current.querySelector(".xterm-viewport") as HTMLElement | null;
     if (viewport) {
       viewport.style.width = "calc(100% + 20px)";
       viewport.addEventListener("scroll", updateThumb);
-    }
-    term.onResize(updateThumb);
-    term.onLineFeed(updateThumb);
-    updateThumb();
-
-    if (!isArchived) {
-      term.onData((data) => {
-        terminalIO.sendInput(sessionIdRef.current, data);
-      });
-
-      term.onResize(({ rows, cols }) => {
-        terminalIO.sendResize(sessionIdRef.current, rows, cols);
-      });
-
-      // The fit() at open time ran BEFORE this onResize handler existed, so
-      // the PTY never hears about the grid size the terminal mounted at. When
-      // the terminal is recreated on a tab switch into a pane whose width
-      // differs from this session's last-known PTY size — and the pane does
-      // not change size afterwards (so the ResizeObserver never fires) — the
-      // agent's TUI keeps rendering at the stale column count, squeezing the
-      // chat into a narrow band and leaving an empty gap beside it. Sync the
-      // PTY to the freshly mounted grid explicitly.
-      terminalIO.sendResize(sessionIdRef.current, term.rows, term.cols);
-    }
-
-    const viewportEl = termContainerRef.current.querySelector('.xterm-viewport');
-    if (viewportEl) {
-      viewportEl.addEventListener('wheel', () => {
+      const onWheel = () => {
         requestAnimationFrame(() => {
-          if (isWritingRef.current) return;
+          if (!alive || entry.isWriting) return;
           const buf = term.buffer.active;
-          const isAtBottom = buf.viewportY >= buf.baseY;
-          if (!isAtBottom && autoScrollRef.current) {
-            autoScrollRef.current = false;
-            onAutoScrollChange(false);
-          }
-          if (isAtBottom && !autoScrollRef.current) {
-            autoScrollRef.current = true;
-            onAutoScrollChange(true);
-          }
+          syncAutoScroll(buf.viewportY >= buf.baseY);
         });
+      };
+      viewport.addEventListener("wheel", onWheel);
+      cleanups.push(() => {
+        viewport.removeEventListener("scroll", updateThumb);
+        viewport.removeEventListener("wheel", onWheel);
       });
     }
+    const thumbOnResize = term.onResize(updateThumb);
+    const thumbOnLineFeed = term.onLineFeed(updateThumb);
+    cleanups.push(() => thumbOnResize.dispose(), () => thumbOnLineFeed.dispose());
+    updateThumb();
 
     // Touch scrolling: iOS never fires `wheel`, and xterm's scrollable
     // `.xterm-viewport` is a *sibling* of the touched `.xterm-screen`, so native
     // touch-panning finds no scrollable ancestor. Translate finger drags into
     // `scrollLines` on the terminal directly. Attach to `term.element` (the
     // `.xterm` div that contains `.xterm-screen`) so the listeners are torn down
-    // with the terminal on dispose, same as the wheel listener above.
+    // with the terminal; they are removed again when this pane lets go of it.
     const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     if (isTouch && term.element) {
       const touchTarget = term.element;
@@ -231,14 +200,7 @@ export function TerminalPane({
         // the bottom. Read the terminal's CURRENT buffer position (post-scroll).
         const buf = term.buffer.active;
         const isAtBottom = buf.viewportY >= buf.baseY;
-        if (!isAtBottom && autoScrollRef.current) {
-          autoScrollRef.current = false;
-          onAutoScrollChange(false);
-        }
-        if (isAtBottom && !autoScrollRef.current) {
-          autoScrollRef.current = true;
-          onAutoScrollChange(true);
-        }
+        syncAutoScroll(isAtBottom);
       };
 
       const cancelMomentum = () => {
@@ -247,7 +209,6 @@ export function TerminalPane({
           momentumFrame = null;
         }
       };
-      cancelMomentumRef.current = cancelMomentum;
 
       // Kicks off an iOS-like momentum loop after a flick. `v` is in px/ms,
       // already in the same sign convention as applyDelta's input. Decay is
@@ -258,9 +219,9 @@ export function TerminalPane({
         let v = initialV;
         let lastFrameTime = performance.now();
         const step = (now: number) => {
-          // Belt-and-braces: the terminal was disposed/replaced out from under
-          // us (cancelMomentumRef should normally catch this first).
-          if (termRef.current !== term) {
+          // Belt-and-braces: the pane let go of the terminal out from under
+          // us (the cleanup's cancelMomentum should normally catch this first).
+          if (!alive) {
             momentumFrame = null;
             return;
           }
@@ -331,231 +292,40 @@ export function TerminalPane({
       touchTarget.addEventListener('touchmove', onTouchMove, { passive: false });
       touchTarget.addEventListener('touchend', onTouchEnd, { passive: true });
       touchTarget.addEventListener('touchcancel', onTouchCancel, { passive: true });
+      cleanups.push(() => {
+        cancelMomentum();
+        touchTarget.removeEventListener('touchstart', onTouchStart);
+        touchTarget.removeEventListener('touchmove', onTouchMove);
+        touchTarget.removeEventListener('touchend', onTouchEnd);
+        touchTarget.removeEventListener('touchcancel', onTouchCancel);
+      });
     }
 
-    return term;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isArchived, termConfig, tc]);
 
-  useEffect(() => {
-    if (!termConfig) return;
-    const term = initTerminal();
-    if (!term) return;
-
-    startedRef.current = false;
-
-    // Tracks whether this effect instance is still mounted. Async callbacks
-    // (getSessionOutput, EventsOn) check this before writing so they don't
-    // touch a disposed terminal after a workspace switch / remount.
-    const alive = { current: true };
-
-    // Chunked replay state. While the initial buffer is being written we queue
-    // any live `session:output` payloads here and flush them in order after
-    // replay completes. This avoids the double-write storm where multi-megabyte
-    // replay blocks the renderer and concurrent live events stack on top.
-    const replayState = { replaying: false };
-    const liveQueue: string[] = [];
-
-    const writeChunked = (full: string, onDone?: () => void) => {
-      if (!alive.current || !termRef.current) return;
-      const chunkSize = 64 * 1024;
-      let offset = 0;
-      replayState.replaying = true;
-      isWritingRef.current = true;
-
-      const writeNext = () => {
-        if (!alive.current || !termRef.current) {
-          replayState.replaying = false;
-          isWritingRef.current = false;
-          return;
-        }
-        if (offset >= full.length) {
-          replayState.replaying = false;
-          if (autoScrollRef.current && termRef.current) {
-            termRef.current.scrollToBottom();
-          }
-          // Drain any live events that arrived during replay.
-          const queued = liveQueue.splice(0, liveQueue.length);
-          if (queued.length > 0 && termRef.current) {
-            termRef.current.write(queued.join(""), () => {
-              if (autoScrollRef.current && termRef.current) {
-                termRef.current.scrollToBottom();
-              }
-              isWritingRef.current = false;
-              onDone?.();
-            });
-          } else {
-            isWritingRef.current = false;
-            onDone?.();
-          }
-          return;
-        }
-        const piece = full.slice(offset, offset + chunkSize);
-        offset += chunkSize;
-        termRef.current.write(piece, () => {
-          // Yield to the browser between chunks so the UI stays responsive.
-          requestAnimationFrame(writeNext);
-        });
-      };
-
-      writeNext();
-    };
-
-    if (isArchived) {
-      api
-        .getSessionOutput(session.id)
-        .then((output) => {
-          if (!alive.current || !output || !termRef.current) return;
-          writeChunked(output, () => {
-            if (alive.current && termRef.current) {
-              termRef.current.write("\r\n\x1b[33m// archived session (read-only)\x1b[0m\r\n");
-            }
-          });
-        })
-        .catch(() => {});
-
-      return () => {
-        alive.current = false;
-        if (termRef.current) {
-          cancelMomentumRef.current();
-          termRef.current.dispose();
-          termRef.current = null;
-        }
-      };
-    }
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const w = window as any;
-    if (!w?.runtime?.EventsOn) return;
-
-    const cancelOutput = w.runtime.EventsOn(
-      "session:output",
-      (data: { sessionId: string; data: string }) => {
-        if (!alive.current || data.sessionId !== session.id || !termRef.current) {
-          return;
-        }
-        if (replayState.replaying) {
-          // Hold live events until the initial buffer finishes writing.
-          liveQueue.push(data.data);
-          return;
-        }
-        isWritingRef.current = true;
-        termRef.current.write(data.data, () => {
-          if (!alive.current) return;
-          if (autoScrollRef.current && termRef.current) {
-            termRef.current.scrollToBottom();
-          }
-          isWritingRef.current = false;
-        });
-      }
-    );
-
-    const cancelExited = w.runtime.EventsOn(
-      "session:exited",
-      (data: { sessionId: string }) => {
-        if (alive.current && data.sessionId === session.id && termRef.current) {
-          termRef.current.write("\r\n\x1b[90m// session exited\x1b[0m\r\n");
-        }
-      }
-    );
-
-    // Remote-only recovery: the server emits `session:resync` after it had to
-    // drop `session:output` events for a slow client (dropping mid-ANSI-stream
-    // corrupts rendering). Re-fetch the full buffer and repaint from scratch,
-    // reusing the same replay/liveQueue machinery as the mount replay so live
-    // output arriving mid-resync stays ordered. Desktop mode never receives
-    // this event. `active` guards against overlapping resyncs; `queued`
-    // coalesces repeat signals into exactly one follow-up pass.
-    const resyncState = { active: false, queued: false };
-    const startResync = () => {
-      if (resyncState.active) {
-        resyncState.queued = true;
-        return;
-      }
-      resyncState.active = true;
-      const finish = () => {
-        resyncState.active = false;
-        if (resyncState.queued && alive.current) {
-          resyncState.queued = false;
-          startResync();
-        }
-      };
-      api
-        .getSessionOutput(session.id)
-        .then((output) => {
-          const write = () => {
-            if (!alive.current || !termRef.current) return;
-            if (replayState.replaying) {
-              // A replay is still writing chunks; interleaving a second
-              // chunked writer would garble the terminal. Wait for it.
-              requestAnimationFrame(write);
-              return;
-            }
-            termRef.current.reset();
-            writeChunked(output ?? "", finish);
-          };
-          write();
-        })
-        .catch(finish);
-    };
-
-    const cancelResync = w.runtime.EventsOn(
-      "session:resync",
-      (data: { sessionIds: string[] }) => {
-        if (!alive.current || !data?.sessionIds?.includes(session.id)) return;
-        startResync();
-      }
-    );
-
-    if (session.status === "running") {
-      api
-        .getSessionOutput(session.id)
-        .then((output) => {
-          if (!alive.current || !output || !termRef.current) return;
-          writeChunked(output);
-        })
-        .catch(() => {});
-    }
-
-    if (session.status === "idle" || session.status === "paused") {
+    // A session that is not running yet is started (or resumed) as soon as a
+    // pane shows it, at that pane's grid size.
+    if (!isArchived && (session.status === "idle" || session.status === "paused")) {
+      const status = session.status;
       const timer = setTimeout(() => {
-        if (!startedRef.current && termRef.current && fitAddonRef.current) {
-          startedRef.current = true;
-          fitAddonRef.current.fit();
-          const { rows, cols } = termRef.current;
-          if (session.status === "idle") {
-            onStart(session.id, rows, cols);
-          } else {
-            onResume(session.id, rows, cols);
-          }
+        if (!alive) return;
+        try {
+          fit.fit();
+        } catch {
+          // Keep the current grid size.
         }
+        const { rows, cols } = term;
+        if (status === "idle") onStart(session.id, rows, cols);
+        else onResume(session.id, rows, cols);
       }, 100);
-      return () => {
-        alive.current = false;
-        clearTimeout(timer);
-        if (cancelOutput) cancelOutput();
-        if (cancelExited) cancelExited();
-        if (cancelResync) cancelResync();
-        terminalIO.dispose(session.id);
-        if (termRef.current) {
-          cancelMomentumRef.current();
-          termRef.current.dispose();
-          termRef.current = null;
-        }
-      };
+      cleanups.push(() => clearTimeout(timer));
     }
 
     return () => {
-      alive.current = false;
-      if (cancelOutput) cancelOutput();
-      if (cancelExited) cancelExited();
-      if (cancelResync) cancelResync();
-      terminalIO.dispose(session.id);
-      if (termRef.current) {
-        cancelMomentumRef.current();
-        termRef.current.dispose();
-        termRef.current = null;
-      }
+      alive = false;
+      for (const c of cleanups.splice(0)) c();
+      if (entryRef.current === entry) entryRef.current = null;
+      // Off screen, not gone: the terminal keeps receiving output.
+      detachTerminal(entry, container);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id, isArchived, termConfig]);
@@ -564,30 +334,9 @@ export function TerminalPane({
   // recreating the terminal (which would otherwise require closing/reopening
   // the session to pick up a theme switch).
   useEffect(() => {
-    const term = termRef.current;
-    if (!term) return;
-    term.options.theme = {
-      background: tc.termBg,
-      foreground: tc.termFg,
-      cursor: isArchived ? tc.bg : tc.termCursor,
-      selectionBackground: tc.selectionBg,
-      black: tc.termBlack,
-      red: tc.termRed,
-      green: tc.termGreen,
-      yellow: tc.termYellow,
-      blue: tc.termBlue,
-      magenta: tc.termMagenta,
-      cyan: tc.termCyan,
-      white: tc.termWhite,
-      brightBlack: tc.termBrightBlack,
-      brightRed: tc.termBrightRed,
-      brightGreen: tc.termBrightGreen,
-      brightYellow: tc.termBrightYellow,
-      brightBlue: tc.termBrightBlue,
-      brightMagenta: tc.termBrightMagenta,
-      brightCyan: tc.termBrightCyan,
-      brightWhite: tc.termBrightWhite,
-    };
+    const entry = entryRef.current;
+    if (!entry) return;
+    entry.term.options.theme = buildTheme(tc as unknown as Record<string, string>, isArchived);
   }, [tc, isArchived]);
 
   useEffect(() => {
@@ -595,13 +344,14 @@ export function TerminalPane({
     if (!container) return;
 
     const observer = new ResizeObserver(() => {
-      if (fitAddonRef.current && termRef.current) {
+      const entry = entryRef.current;
+      if (entry) {
         try {
-          fitAddonRef.current.fit();
+          entry.fit.fit();
           // Shrinking (e.g. the on-screen keyboard opening) keeps the scroll
           // offset fixed from the top of the buffer, so the visible rows can
           // end up showing old output instead of following the latest line.
-          termRef.current.scrollToBottom();
+          if (entry.autoScroll) entry.term.scrollToBottom();
         } catch {
           // Ignore fit errors during disposal.
         }
@@ -615,10 +365,11 @@ export function TerminalPane({
   // Listen for refit events (e.g. after session restart)
   useEffect(() => {
     const handleRefit = () => {
-      if (fitAddonRef.current && termRef.current) {
+      const entry = entryRef.current;
+      if (entry && !entry.archived) {
         try {
-          fitAddonRef.current.fit();
-          const { rows, cols } = termRef.current;
+          entry.fit.fit();
+          const { rows, cols } = entry.term;
           terminalIO.sendResize(sessionIdRef.current, rows, cols);
         } catch {
           // Ignore fit errors during disposal.
@@ -635,11 +386,12 @@ export function TerminalPane({
   useEffect(() => {
     const handleFontSize = (e: Event) => {
       const size = (e as CustomEvent<number>).detail;
-      const term = termRef.current;
-      if (!term || typeof size !== "number") return;
+      const entry = entryRef.current;
+      if (!entry || typeof size !== "number") return;
+      const term = entry.term;
       term.options.fontSize = size;
       try {
-        fitAddonRef.current?.fit();
+        entry.fit.fit();
         if (!isArchived) {
           terminalIO.sendResize(sessionIdRef.current, term.rows, term.cols);
         }

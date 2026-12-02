@@ -2,6 +2,7 @@
 package process
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -568,6 +569,10 @@ func (m *processManager) Resize(sessionID string, rows uint16, cols uint16) erro
 // live "session:output" events.
 const maxReplayBytes int64 = 256 * 1024
 
+// replayLineSeekLimit bounds how far into a truncated replay tail GetOutput
+// looks for a line boundary to start from.
+const replayLineSeekLimit = 16 * 1024
+
 // GetOutput returns the persisted output for a session from disk. The result
 // is capped at the last maxReplayBytes bytes; if the file is larger, a short
 // grey notice is prepended so the user knows earlier output was elided.
@@ -608,6 +613,14 @@ func (m *processManager) GetOutput(sessionID string) ([]byte, error) {
 		start++
 	}
 	tail = tail[start:]
+
+	// The cut almost always lands inside a line, and often inside an escape
+	// sequence: replaying "…38;5;246m" from its middle prints the parameters
+	// as text. Start at the next line instead, so the replay opens on a clean
+	// boundary. Bounded so a stream with no newlines still replays something.
+	if nl := bytes.IndexByte(tail[:min(len(tail), replayLineSeekLimit)], '\n'); nl >= 0 {
+		tail = tail[nl+1:]
+	}
 
 	// The elided output holds the mode sequences the CLI emitted at startup —
 	// bracketed paste above all — which the tail alone would not restore. Replay
