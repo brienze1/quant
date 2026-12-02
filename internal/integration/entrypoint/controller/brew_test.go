@@ -62,7 +62,8 @@ case "$1" in
     echo "==> go install github.com/wailsapp/wails/v2/cmd/wails@latest"
     echo "==> npm install --legacy-peer-deps"
     echo "==> /tmp/go/bin/wails build"
-    echo "==> Summary"
+    echo "==> Cleanup"
+    echo "==> Upgraded 1 requested outdated package"
     ;;
 esac
 `)

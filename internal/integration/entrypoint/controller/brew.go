@@ -83,7 +83,10 @@ var upgradeMilestones = []struct {
 	{"go install", 40, "installing build tools"},
 	{"npm install", 55, "installing frontend dependencies"},
 	{"wails build", 70, "building quant"},
-	{"==> summary", 95, "finishing up"},
+	{"==> summary", 90, "finishing up"},
+	{"==> cleanup", 90, "finishing up"},
+	{"==> caveats", 92, "finishing up"},
+	{"==> upgraded", 95, "finishing up"},
 }
 
 // UpgradeQuant runs `brew update` then `brew upgrade --verbose quant`, reporting
