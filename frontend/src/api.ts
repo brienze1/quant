@@ -678,6 +678,11 @@ export function onUpdateProgress(handler: (p: UpdateProgress) => void): () => vo
   return w.runtime.EventsOn("update:progress", handler) as () => void;
 }
 
+/** The running upgrade's latest progress, or null when none is running. */
+export function updateInProgress(): Promise<UpdateProgress | null> {
+  return callGo(PKG, UPDATE_CTRL, "UpdateInProgress");
+}
+
 export function performUpdate(): Promise<void> {
   return callGo(PKG, UPDATE_CTRL, "PerformUpdate");
 }

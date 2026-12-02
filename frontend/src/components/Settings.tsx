@@ -271,21 +271,46 @@ function UpdateChecker() {
   // slowly in between, because brew goes quiet for minutes while it builds.
   const [shownPct, setShownPct] = useState(0);
 
+  // Latest milestone reported by the backend; the creep timer reads it.
+  const targetPctRef = useRef(0);
+
+  // Follow every upgrade, including one this screen did not start: the
+  // startup auto-update runs in the background, and clicking "update now"
+  // while it builds now joins it instead of colliding with it.
   useEffect(() => {
-    if (state !== "updating") return;
-    let target = 0;
-    const off = api.onUpdateProgress((p) => {
-      target = p.percent;
+    const apply = (p: UpdateProgress) => {
+      if (p.stage === "failed") {
+        setMessage(p.line);
+        setState("error");
+        return;
+      }
+      if (p.stage === "done") {
+        setState("updated");
+        return;
+      }
+      targetPctRef.current = p.percent;
       setProgress(p);
       setShownPct((cur) => Math.max(cur, p.percent));
-    });
+      setState("updating");
+    };
+    const off = api.onUpdateProgress(apply);
+    // Opened mid-upgrade? Pick it up where it is.
+    api
+      .updateInProgress()
+      .then((p) => {
+        if (p) apply(p);
+      })
+      .catch(() => {});
+    return off;
+  }, []);
+
+  useEffect(() => {
+    if (state !== "updating") return;
     const creep = setInterval(() => {
+      const target = targetPctRef.current;
       setShownPct((cur) => (cur < target ? target : Math.max(cur, Math.min(cur + 0.4, target + 14, 94))));
     }, 1000);
-    return () => {
-      off();
-      clearInterval(creep);
-    };
+    return () => clearInterval(creep);
   }, [state]);
 
   const check = useCallback(async () => {
@@ -306,6 +331,7 @@ function UpdateChecker() {
     setMessage("");
     setProgress(null);
     setShownPct(0);
+    targetPctRef.current = 0;
     try {
       await api.performUpdate();
       setState("updated");

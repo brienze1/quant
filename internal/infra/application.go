@@ -206,6 +206,14 @@ func removeQuantMCP() {
 
 // Run bootstraps and starts the Wails application with all dependencies wired.
 func Run(assets embed.FS, changelogData []byte) error {
+	// A Homebrew install starts from a versioned keg that the next upgrade
+	// deletes; hand over to the stable /Applications copy instead so that is
+	// what runs and what gets pinned to the Dock. See stableapp.go.
+	if controller.RelaunchFromStableApp() {
+		return nil
+	}
+	go controller.MaintainStableApp()
+
 	database, err := db.NewSQLiteConnection()
 	if err != nil {
 		return fmt.Errorf("failed to initialize database: %w", err)
@@ -226,7 +234,10 @@ func Run(assets embed.FS, changelogData []byte) error {
 		go func() {
 			if err := controller.UpgradeQuant(nil); err != nil {
 				fmt.Fprintf(os.Stderr, "auto-update: %v\n", err)
+				return
 			}
+			// Refresh the stable copy so the next launch runs the upgrade.
+			controller.MaintainStableApp()
 		}()
 	}
 

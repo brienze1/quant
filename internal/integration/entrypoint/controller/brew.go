@@ -90,10 +90,100 @@ var upgradeMilestones = []struct {
 	{"==> upgraded", 95, "finishing up"},
 }
 
-// UpgradeQuant runs `brew update` then `brew upgrade --verbose quant`, reporting
+// One upgrade at a time, process-wide. The startup auto-update and the
+// "update now" button used to each start their own `brew upgrade quant`;
+// clicking while the auto-update was still building failed with Homebrew's
+// "A `brew upgrade quant` process has already locked …". Now a second
+// caller joins the upgrade already in flight and gets its result, and every
+// upgrade reports to the shared progress sink so the UI can show it however
+// it was started.
+var (
+	upgradeMu      sync.Mutex
+	upgradeRunning *upgradeRun
+	progressSink   func(entity.UpdateProgress)
+	lastProgress   *entity.UpdateProgress
+)
+
+type upgradeRun struct {
+	done chan struct{}
+	err  error
+}
+
+// SetUpgradeProgressSink installs the function every upgrade reports its
+// progress to (the update controller emits it to the UI).
+func SetUpgradeProgressSink(sink func(entity.UpdateProgress)) {
+	upgradeMu.Lock()
+	defer upgradeMu.Unlock()
+	progressSink = sink
+}
+
+// UpgradeInProgress reports whether an upgrade is running, and its latest
+// progress, so a UI opened mid-upgrade can pick it up.
+func UpgradeInProgress() (bool, *entity.UpdateProgress) {
+	upgradeMu.Lock()
+	defer upgradeMu.Unlock()
+	if upgradeRunning == nil {
+		return false, nil
+	}
+	if lastProgress == nil {
+		return true, nil
+	}
+	p := *lastProgress
+	return true, &p
+}
+
+// UpgradeQuant upgrades quant via Homebrew, or — when an upgrade is already
+// running — waits for that one and returns its result. Progress goes to the
+// shared sink and, for the caller that started the upgrade, to onProgress
+// (which may be nil).
+func UpgradeQuant(onProgress func(entity.UpdateProgress)) error {
+	upgradeMu.Lock()
+	if run := upgradeRunning; run != nil {
+		upgradeMu.Unlock()
+		<-run.done
+		return run.err
+	}
+	run := &upgradeRun{done: make(chan struct{})}
+	upgradeRunning = run
+	lastProgress = nil
+	upgradeMu.Unlock()
+
+	run.err = upgradeQuant(func(p entity.UpdateProgress) {
+		upgradeMu.Lock()
+		lastProgress = &p
+		sink := progressSink
+		upgradeMu.Unlock()
+		if sink != nil {
+			sink(p)
+		}
+		if onProgress != nil {
+			onProgress(p)
+		}
+	})
+
+	upgradeMu.Lock()
+	upgradeRunning = nil
+	last := lastProgress
+	lastProgress = nil
+	sink := progressSink
+	upgradeMu.Unlock()
+	// A failure gets a final event too, so a UI following an upgrade it did
+	// not start (the startup auto-update) learns how it ended.
+	if run.err != nil && sink != nil {
+		p := entity.UpdateProgress{Stage: "failed", Line: run.err.Error()}
+		if last != nil {
+			p.Percent = last.Percent
+		}
+		sink(p)
+	}
+	close(run.done)
+	return run.err
+}
+
+// upgradeQuant runs `brew update` then `brew upgrade --verbose quant`, reporting
 // progress through onProgress (which may be nil). On failure the error
 // carries both the exec error and the tail of brew's output.
-func UpgradeQuant(onProgress func(entity.UpdateProgress)) error {
+func upgradeQuant(onProgress func(entity.UpdateProgress)) error {
 	var mu sync.Mutex
 	last := entity.UpdateProgress{}
 	report := func(p entity.UpdateProgress) {
@@ -140,6 +230,9 @@ func UpgradeQuant(onProgress func(entity.UpdateProgress)) error {
 		}
 		report(p)
 	}); err != nil {
+		if strings.Contains(err.Error(), "has already locked") {
+			return fmt.Errorf("another Homebrew upgrade of quant is already running outside quant — wait for it to finish, then try again")
+		}
 		return fmt.Errorf("brew upgrade failed: %w", err)
 	}
 
