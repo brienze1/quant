@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"quant/internal/domain/entity"
 )
@@ -107,5 +108,58 @@ fi
 	if !strings.Contains(msg, "brew update failed") || !strings.Contains(msg, "exit status 1") ||
 		!strings.Contains(msg, "could not read from remote repository") {
 		t.Errorf("error should carry the exec error and brew's output, got %q", msg)
+	}
+}
+
+func TestConcurrentUpgradesShareOneBrewRun(t *testing.T) {
+	count := filepath.Join(t.TempDir(), "count")
+	fakeBrew(t, `
+if [ "$1" = upgrade ]; then
+  echo x >> "`+count+`"
+  /bin/sleep 0.5
+fi
+`)
+	var sunk []entity.UpdateProgress
+	SetUpgradeProgressSink(func(p entity.UpdateProgress) { sunk = append(sunk, p) })
+	t.Cleanup(func() { SetUpgradeProgressSink(nil) })
+
+	errs := make(chan error, 2)
+	go func() { errs <- UpgradeQuant(nil) }()
+	// Let the first upgrade get going, then "click update now".
+	for i := 0; i < 100; i++ {
+		if running, _ := UpgradeInProgress(); running {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	go func() { errs <- UpgradeQuant(nil) }()
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("UpgradeQuant: %v", err)
+		}
+	}
+
+	b, _ := os.ReadFile(count)
+	if runs := strings.Count(string(b), "x"); runs != 1 {
+		t.Errorf("brew upgrade ran %d times; the second caller should have joined the first", runs)
+	}
+	if len(sunk) == 0 || sunk[len(sunk)-1].Percent != 100 {
+		t.Errorf("the shared sink should see the upgrade through to 100%%: %+v", sunk)
+	}
+	if running, _ := UpgradeInProgress(); running {
+		t.Error("no upgrade should be reported running afterwards")
+	}
+}
+
+func TestUpgradeLockedByAnotherBrewExplainsItself(t *testing.T) {
+	fakeBrew(t, `
+if [ "$1" = upgrade ]; then
+  echo "Error: brienze1/tap/quant: A brew upgrade quant process has already locked /opt/homebrew/Cellar/quant." >&2
+  exit 1
+fi
+`)
+	err := UpgradeQuant(nil)
+	if err == nil || !strings.Contains(err.Error(), "already running outside quant") {
+		t.Errorf("want a plain explanation of the lock, got %v", err)
 	}
 }

@@ -14,5 +14,8 @@ type UpdateController interface {
 	OnShutdown(ctx context.Context)
 	CheckForUpdate() (*entity.UpdateInfo, error)
 	PerformUpdate() error
+	// UpdateInProgress returns the latest progress of a running upgrade
+	// (e.g. the startup auto-update), or nil when none is running.
+	UpdateInProgress() *entity.UpdateProgress
 	Restart() error
 }

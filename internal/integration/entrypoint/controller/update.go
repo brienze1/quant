@@ -39,6 +39,11 @@ func NewUpdateController(changelogData []byte) intadapter.UpdateController {
 // OnStartup is called when the Wails app starts. The context is saved for runtime calls.
 func (c *updateController) OnStartup(ctx context.Context) {
 	c.ctx = ctx
+	// Every upgrade — this controller's or the startup auto-update — reports
+	// here, so the settings screen shows progress however it was started.
+	SetUpgradeProgressSink(func(p entity.UpdateProgress) {
+		remote.Emit(ctx, "update:progress", p)
+	})
 }
 
 // OnShutdown is called when the Wails app is shutting down.
@@ -98,12 +103,43 @@ func (c *updateController) CheckForUpdate() (*entity.UpdateInfo, error) {
 	}, nil
 }
 
-// PerformUpdate upgrades the app via Homebrew, emitting "update:progress"
-// events as it goes so the UI can show a progress bar.
+// PerformUpdate upgrades the app via Homebrew (joining the startup
+// auto-update when that is already running), emitting "update:progress"
+// events as it goes, then refreshes the stable /Applications copy so the
+// restart opens the new version.
 func (c *updateController) PerformUpdate() error {
-	return UpgradeQuant(func(p entity.UpdateProgress) {
-		remote.Emit(c.ctx, "update:progress", p)
-	})
+	if err := UpgradeQuant(nil); err != nil {
+		return err
+	}
+	refreshStableAppAfterUpgrade()
+	return nil
+}
+
+// UpdateInProgress returns the latest progress of a running upgrade, or nil.
+func (c *updateController) UpdateInProgress() *entity.UpdateProgress {
+	running, p := UpgradeInProgress()
+	if !running {
+		return nil
+	}
+	if p == nil {
+		return &entity.UpdateProgress{Percent: 0, Stage: "starting"}
+	}
+	return p
+}
+
+// refreshStableAppAfterUpgrade copies the freshly upgraded keg to the stable
+// app location. Failure only means the restart opens the old copy; it is
+// logged, never surfaced as an update failure.
+func refreshStableAppAfterUpgrade() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if prefix, ok := homebrewPrefixFor(exe); ok {
+		if _, err := SyncStableApp(prefix); err != nil {
+			fmt.Fprintf(os.Stderr, "stable app: %v\n", err)
+		}
+	}
 }
 
 // Restart relaunches the app so the upgraded binary takes effect, then quits the
@@ -115,9 +151,18 @@ func (c *updateController) Restart() error {
 	}
 
 	// On macOS the binary lives inside a .app bundle; re-open the bundle via
-	// LaunchServices so a fresh instance starts cleanly. Otherwise exec the
-	// binary directly.
-	if bundle := macAppBundle(exe); bundle != "" {
+	// LaunchServices so a fresh instance starts cleanly. A Homebrew install
+	// reopens its stable copy, never the versioned keg it may be running
+	// from, which the upgrade just deleted. Otherwise exec the binary directly.
+	bundle := macAppBundle(exe)
+	if prefix, ok := homebrewPrefixFor(exe); ok {
+		if dst, err := SyncStableApp(prefix); err == nil {
+			bundle = dst
+		} else if keg, err := currentKegApp(prefix); err == nil {
+			bundle = keg
+		}
+	}
+	if bundle != "" {
 		if err := exec.Command("open", "-n", bundle).Start(); err != nil {
 			return err
 		}
