@@ -66,24 +66,27 @@ func brewEnv(brew string) []string {
 }
 
 // upgradeMilestones map brew output to progress. Matched case-insensitively
-// against each line, in order of the steps `brew upgrade quant` goes through:
-// fetch the source tarball, then the formula's three `system` calls.
+// against each line, in the order `brew upgrade --verbose quant` goes
+// through them: upgrade the formula's dependencies, fetch the source, then
+// the formula's three `system` calls. Without --verbose brew prints none of
+// those calls — only "==> Installing" and then minutes of silence — and it
+// prints a 🍺 after every DEPENDENCY it pours, so 🍺 is no sign of the end.
 var upgradeMilestones = []struct {
 	match   string
 	percent int
 	stage   string
 }{
-	{"==> upgrading", 25, "preparing upgrade"},
-	{"==> fetching", 30, "downloading source"},
-	{"==> downloading", 30, "downloading source"},
+	{"dependency:", 25, "upgrading dependencies"},
+	{"==> fetching", 28, "downloading source"},
+	{"==> downloading", 28, "downloading source"},
+	{"==> installing", 33, "building quant"},
 	{"go install", 40, "installing build tools"},
 	{"npm install", 55, "installing frontend dependencies"},
 	{"wails build", 70, "building quant"},
 	{"==> summary", 95, "finishing up"},
-	{"🍺", 95, "finishing up"},
 }
 
-// UpgradeQuant runs `brew update` then `brew upgrade quant`, reporting
+// UpgradeQuant runs `brew update` then `brew upgrade --verbose quant`, reporting
 // progress through onProgress (which may be nil). On failure the error
 // carries both the exec error and the tail of brew's output.
 func UpgradeQuant(onProgress func(entity.UpdateProgress)) error {
@@ -122,7 +125,7 @@ func UpgradeQuant(onProgress func(entity.UpdateProgress)) error {
 
 	report(entity.UpdateProgress{Percent: 22, Stage: "upgrading quant"})
 	upgradeEnv := append(env, "HOMEBREW_NO_AUTO_UPDATE=1") // we just updated
-	if err := runBrew(brew, upgradeEnv, []string{"upgrade", "quant"}, func(line string) {
+	if err := runBrew(brew, upgradeEnv, []string{"upgrade", "--verbose", "quant"}, func(line string) {
 		p := entity.UpdateProgress{Line: line}
 		lower := strings.ToLower(line)
 		for _, m := range upgradeMilestones {

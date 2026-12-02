@@ -52,8 +52,13 @@ func TestUpgradeQuantReportsMonotonicProgressToCompletion(t *testing.T) {
 case "$1" in
   update) echo "Updated 2 taps"; echo "==> Updated Formulae" ;;
   upgrade)
+    [ "$2" = --verbose ] || { echo "upgrade must run with --verbose" >&2; exit 1; }
     echo "==> Upgrading 1 outdated package:"
+    echo "==> Upgrading brienze1/tap/quant dependency: node (26.13.0_2 -> 26.14.0)"
+    echo "==> Pouring node--26.14.0.arm64_tahoe.bottle.tar.gz"
+    echo "🍺  /opt/homebrew/Cellar/node/26.14.0: 2,078 files, 75MB"
     echo "==> Fetching brienze1/tap/quant"
+    echo "==> Installing brienze1/tap/quant"
     echo "==> go install github.com/wailsapp/wails/v2/cmd/wails@latest"
     echo "==> npm install --legacy-peer-deps"
     echo "==> /tmp/go/bin/wails build"
@@ -70,12 +75,15 @@ esac
 	}
 	seen := map[string]bool{}
 	for i, p := range got {
+		if strings.Contains(p.Line, "🍺") && p.Percent >= 95 {
+			t.Errorf("a dependency's 🍺 must not read as the end: %+v", p)
+		}
 		if i > 0 && p.Percent < got[i-1].Percent {
 			t.Errorf("progress went backwards at %d: %+v", i, got)
 		}
 		seen[p.Stage] = true
 	}
-	for _, stage := range []string{"updating homebrew", "downloading source", "building quant"} {
+	for _, stage := range []string{"updating homebrew", "upgrading dependencies", "downloading source", "building quant", "finishing up"} {
 		if !seen[stage] {
 			t.Errorf("missing stage %q in %+v", stage, got)
 		}
