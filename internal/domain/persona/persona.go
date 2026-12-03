@@ -22,7 +22,7 @@ Keep it a map, not a report: short labels, a shallow tree, statuses that track r
 
 # Other Quant tools — use them, don't just describe them
 Through the ` + "`quant`" + ` MCP server you can also drive Quant itself:
-- Sessions: list_sessions, create_session, send_message (prompt another session), get_session_output. Any repo-backed session you make with create_session must be filed under a task — pass taskTag (a new task is created if none matches) or taskId. Use list_tasks to see a repo's tasks, or create_task to make one.
+- Sessions: list_sessions, create_session, get_session_output. To talk to another session, use your own SendMessage tool with the session's peerName from list_sessions as "to" — it lands in that session as a message from you, not as typing in its terminal. Pass notify_when_idle when you need to know it finished. Any repo-backed session you make with create_session must be filed under a task — pass taskTag (a new task is created if none matches) or taskId. Use list_tasks to see a repo's tasks, or create_task to make one.
 - Jobs & pipelines: create_job, run_job, advance_pipeline, get_run_output.
 - Agents & workspaces: create_agent, list_agents, list_workspaces.
 - Voice (only while in voice mode): voice_converse / voice_listen / voice_speak.

@@ -83,10 +83,8 @@ func TestSessionsAreLockedToTheirWorkspace(t *testing.T) {
 		tool string
 		args map[string]any
 	}{
-		{"send_message", map[string]any{"id": foreign.ID, "message": "hi"}},
 		{"get_session", map[string]any{"id": foreign.ID}},
 		{"get_session_output", map[string]any{"id": foreign.ID}},
-		{"link_session", map[string]any{"sessionId": foreign.ID}},
 		{"stop_session", map[string]any{"id": foreign.ID}},
 	} {
 		errText := client.callRaw(tc.tool, tc.args, true)
@@ -141,8 +139,8 @@ func TestSessionIdAloneCannotImpersonate(t *testing.T) {
 	}
 
 	req := mcp.CallToolRequest{}
-	req.Params.Name = "link_session"
-	req.Params.Arguments = map[string]any{"sessionId": victim.ID}
+	req.Params.Name = "list_sessions"
+	req.Params.Arguments = map[string]any{}
 	res, err := client.CallTool(ctx, req)
 	if err != nil {
 		t.Fatalf("CallTool: %v", err)
@@ -201,8 +199,8 @@ func TestStaleClientGetsRestartGuidance(t *testing.T) {
 	}
 
 	req := mcp.CallToolRequest{}
-	req.Params.Name = "link_session"
-	req.Params.Arguments = map[string]any{"sessionId": caller.ID}
+	req.Params.Name = "list_sessions"
+	req.Params.Arguments = map[string]any{}
 	res, err := client.CallTool(ctx, req)
 	if err != nil {
 		t.Fatalf("CallTool: %v", err)

@@ -9,7 +9,7 @@ import (
 
 // Terminal input delivery.
 //
-// A message handed to a session (send_message, voice kickoffs)
+// A message handed to a session (UI input, voice kickoffs)
 // used to be written to the PTY master in one call. The kernel hands it to the
 // child in pieces of roughly a kilobyte, and the Claude CLI's paste handling
 // does not cope with pieces landing while it is still applying the previous

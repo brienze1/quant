@@ -21,6 +21,7 @@ import (
 	"quant/internal/application/usecase"
 	"quant/internal/domain/entity"
 	"quant/internal/domain/enums/sessiontype"
+	"quant/internal/integration/claudepeer"
 	"quant/internal/integration/voice"
 )
 
@@ -659,7 +660,7 @@ Returns the full system prompt text, or a message indicating the prompt is empty
 
 	mcpServer.AddTool(
 		mcp.NewTool("list_sessions",
-			mcp.WithDescription(`List the active (non-archived) sessions, with the repo and task each one sits in: id, name, status, sessionType, workspaceId, repoId, repoName, repoPath, taskId, taskTag, taskName, acceptsMessages, and isSelf for the calling session. Optionally filter by workspace and/or name (case-insensitive substring). Pass includeArchived:true to also list archived sessions; they cannot be messaged. Use get_session(id) for full details.`),
+			mcp.WithDescription(`List the active (non-archived) sessions, with the repo and task each one sits in: id, name, status, sessionType, workspaceId, repoId, repoName, repoPath, taskId, taskTag, taskName, isSelf for the calling session, and — for a running claude session — peerName and messageable. To talk to another session, use your SendMessage tool with its peerName as "to" (messageable:false means it runs under a different Claude config and cannot be reached). Optionally filter by workspace and/or name (case-insensitive substring). Pass includeArchived:true to also list archived sessions. Use get_session(id) for full details.`),
 			mcp.WithString("workspaceId", mcp.Description("Filter by workspace ID (optional — omit to list all)")),
 			mcp.WithString("name", mcp.Description("Filter by name (optional — case-insensitive substring match)")),
 			mcp.WithBoolean("includeArchived", mcp.Description("Include archived sessions. Default: false — only active sessions are listed.")),
@@ -750,32 +751,6 @@ Returns the created session object with generated ID. The session starts in 'idl
 			mcp.WithString("id", mcp.Required(), mcp.Description("Session ID to delete")),
 		),
 		s.handleDeleteSession,
-	)
-
-	mcpServer.AddTool(
-		mcp.NewTool("send_message",
-			mcp.WithDescription(`Send a message to a running session, addressed by an id from list_sessions. Use this only when the user asks you to contact another session — it is not a reason to start talking to other sessions on your own. The message is written to the session's terminal stdin. For claude sessions, this sends text to the Claude CLI and, by default, presses Enter to submit it (delivered as a separate keystroke so the TUI treats it as a submit, not a multi-line paste). Set submit=false to leave the text in the input box without submitting. Called from inside a quant session, the message arrives tagged with your session name and id so the recipient can see who sent it.`),
-			mcp.WithString("id", mcp.Required(), mcp.Description("Session ID (must be running)")),
-			mcp.WithString("message", mcp.Required(), mcp.Description("Message text to send to the session")),
-			mcp.WithBoolean("submit", mcp.Description("Press Enter after the message to submit it. Default: true. Set false to only type the text without submitting.")),
-		),
-		s.handleSendMessage,
-	)
-
-	mcpServer.AddTool(
-		mcp.NewTool("link_session",
-			mcp.WithDescription(`Link another session to THIS session, so it is kept as one of the sessions you can message. While a session has no links it may message any session; once it links one, it may message only its linked sessions. The links are shown on the session page, so the user can see who this session talks to. Requires calling from within a quant session.`),
-			mcp.WithString("sessionId", mcp.Required(), mcp.Description("Session ID to link (get from list_sessions)")),
-		),
-		s.handleLinkSession,
-	)
-
-	mcpServer.AddTool(
-		mcp.NewTool("unlink_session",
-			mcp.WithDescription(`Remove a session from THIS session's links. Removing the last link restores the default, where any session may be messaged. Requires calling from within a quant session.`),
-			mcp.WithString("sessionId", mcp.Required(), mcp.Description("Session ID to unlink")),
-		),
-		s.handleUnlinkSession,
 	)
 
 	mcpServer.AddTool(
@@ -2243,6 +2218,14 @@ func (s *QuantMCPServer) handleListSessions(ctx context.Context, request mcp.Cal
 		caller = callerSession.ID
 	}
 
+	peers := claudepeer.LivePeers(claudepeer.ConfigDirs())
+	var callerPeer *claudepeer.Peer
+	if callerSession != nil {
+		if p, ok := peerFor(peers, callerSession); ok {
+			callerPeer = &p
+		}
+	}
+
 	// Repos and tasks are looked up once per id — a workspace has few of each,
 	// and the alternative is a query per session row.
 	repos := map[string]*entity.Repo{}
@@ -2272,10 +2255,15 @@ func (s *QuantMCPServer) handleListSessions(ctx context.Context, request mcp.Cal
 			"taskId":      sess.TaskID,
 			"archived":    sess.ArchivedAt != nil,
 			"isSelf":      caller != "" && caller == sess.ID,
-			// Whether this session accepts incoming messages at all, and
-			// whether the calling session has linked it.
-			"acceptsMessages": sess.AcceptsMessages(),
-			"linked":          callerSession != nil && callerSession.MayMessage(sess.ID),
+		}
+
+		// The name other sessions reach this one by with Claude's own
+		// SendMessage tool: its live name from Claude Code's session registry.
+		// messageable says whether the caller can actually reach it — Claude
+		// only sees peers registered in the same config dir.
+		if peer, ok := peerFor(peers, sess); ok {
+			row["peerName"] = peer.Name
+			row["messageable"] = !row["isSelf"].(bool) && callerPeer != nil && callerPeer.ConfigDir == peer.ConfigDir
 		}
 
 		if sess.RepoID != "" {
@@ -2585,147 +2573,6 @@ func (s *QuantMCPServer) handleDeleteSession(ctx context.Context, request mcp.Ca
 	}
 
 	return mcp.NewToolResultText(fmt.Sprintf("Session %s deleted successfully", id)), nil
-}
-
-// sessionMessagingEnabled reports whether sessions may send input to each
-// other. A config that cannot be read is treated as enabled, so a transient
-// read failure never silently breaks a handoff mid-flight.
-func (s *QuantMCPServer) sessionMessagingEnabled() bool {
-	if s.loadConfig == nil {
-		return true
-	}
-	cfg, err := s.loadConfig.LoadConfig()
-	if err != nil || cfg == nil {
-		return true
-	}
-	return cfg.SessionMessaging
-}
-
-// attributeMessage prefixes a peer message with the sender's name and id so the
-// recipient knows who to reply to.
-func (s *QuantMCPServer) attributeMessage(callerID, message string) string {
-	name := callerID
-	if sender, err := s.sessionManager.GetSession(callerID); err == nil && sender != nil && sender.Name != "" {
-		name = sender.Name
-	}
-
-	return fmt.Sprintf("[session · %s] %s\n\n(reply with send_message to session id %s)", name, message, callerID)
-}
-
-func (s *QuantMCPServer) handleLinkSession(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	peerID, err := requiredString(request, "sessionId")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	callerSession, err := s.callerSession(ctx)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if callerSession == nil {
-		return mcp.NewToolResultError("link_session requires the calling session context (X-Quant-Session header) — call it from within a quant session"), nil
-	}
-	if err := s.requireSameWorkspace(ctx, peerID); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	if err := s.sessionManager.LinkSessionPeer(callerSession.ID, peerID); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	return mcp.NewToolResultText(fmt.Sprintf("Linked session %s — this session can now message it (and only its linked sessions)", peerID)), nil
-}
-
-func (s *QuantMCPServer) handleUnlinkSession(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	peerID, err := requiredString(request, "sessionId")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	callerSession, err := s.callerSession(ctx)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if callerSession == nil {
-		return mcp.NewToolResultError("unlink_session requires the calling session context (X-Quant-Session header) — call it from within a quant session"), nil
-	}
-
-	if err := s.sessionManager.UnlinkSessionPeer(callerSession.ID, peerID); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	return mcp.NewToolResultText(fmt.Sprintf("Unlinked session %s", peerID)), nil
-}
-
-func (s *QuantMCPServer) handleSendMessage(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	id, err := requiredString(request, "id")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	message, err := requiredString(request, "message")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	// A session may only reach sessions in its own workspace. This is not
-	// configurable and is checked before every other messaging rule.
-	if err := s.requireSameWorkspace(ctx, id); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	// Session-to-session messaging can be switched off in settings. This is
-	// only about existing sessions typing into each other, so it is checked for
-	// callers that ARE a quant session; headerless clients (the user's own
-	// tooling driving quant from outside) stay unrestricted.
-	caller := sessionFromCtx(ctx)
-	if caller != "" && caller != id && !s.sessionMessagingEnabled() {
-		return mcp.NewToolResultError("session-to-session messaging is turned off in quant settings (settings → application → session messaging), so sessions cannot send input to each other"), nil
-	}
-
-	// Per-session policy: the sender's allowlist (empty = everyone) and the
-	// recipient's direction mode. Both are set on the session page, or with
-	// link_session / unlink_session.
-	if caller != "" && caller != id {
-		if sender, err := s.sessionManager.GetSession(caller); err == nil && sender != nil && !sender.MayMessage(id) {
-			return mcp.NewToolResultError(fmt.Sprintf("session %s is not linked to this session — link it first with link_session, or clear this session's links to allow messaging any session", id)), nil
-		}
-		if target, err := s.sessionManager.GetSession(id); err == nil && target != nil && !target.AcceptsMessages() {
-			return mcp.NewToolResultError(fmt.Sprintf("session %s is set to send-only and does not accept incoming messages", id)), nil
-		}
-	}
-
-	// A message from one session to another is tagged with the sender, so the
-	// recipient can see who asked and reply to the right id. Messages a session
-	// sends to itself, and those from headerless clients, are left verbatim.
-	if caller != "" && caller != id {
-		message = s.attributeMessage(caller, message)
-	}
-
-	// submit defaults to true: the orchestration use case is to deliver a
-	// prompt to another session, which is useless if it just sits in the input
-	// box. Callers can opt out to only type the text.
-	submit := true
-	if v, ok := request.GetArguments()["submit"]; ok && v != nil {
-		submit, _ = v.(bool)
-	}
-
-	if submit {
-		// The Claude CLI TUI treats a carriage return arriving in the same
-		// write as the message text as a multi-line newline, not a submit.
-		// SendMessageAndSubmit delivers Enter as a separate keystroke after a
-		// short delay, so the return is read as a submit.
-		if err := s.sessionManager.SendMessageAndSubmit(id, message); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		return mcp.NewToolResultText(fmt.Sprintf("Message sent and submitted to session %s", id)), nil
-	}
-
-	if err := s.sessionManager.SendMessage(id, message); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	return mcp.NewToolResultText(fmt.Sprintf("Message typed (not submitted) to session %s", id)), nil
 }
 
 func (s *QuantMCPServer) handleGetSessionOutput(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -3879,4 +3726,18 @@ func stringSliceArg(args map[string]any, key string) []string {
 	}
 
 	return nil
+}
+
+// peerFor finds a session's live Claude Code registry entry: by its claude
+// conversation id, or by its own id on a first start (quant passes the session
+// id as --session-id).
+func peerFor(peers map[string]claudepeer.Peer, sess *entity.Session) (claudepeer.Peer, bool) {
+	if sess.SessionType == sessiontype.Terminal {
+		return claudepeer.Peer{}, false
+	}
+	if p, ok := peers[sess.ClaudeConvID]; ok && sess.ClaudeConvID != "" {
+		return p, true
+	}
+	p, ok := peers[sess.ID]
+	return p, ok
 }
