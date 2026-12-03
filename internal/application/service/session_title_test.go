@@ -11,11 +11,15 @@ import (
 
 // recordingSpawn captures the messages typed into a session.
 type recordingSpawn struct {
-	mu   sync.Mutex
-	sent []string
+	mu        sync.Mutex
+	sent      []string
+	peerNames []string
 }
 
-func (r *recordingSpawn) Spawn(string, string, string, string, string, bool, string, string, uint16, uint16, bool, string, string) (int, error) {
+func (r *recordingSpawn) Spawn(_, _, _, _, _ string, _ bool, _, _ string, _, _ uint16, _ bool, _, _, peerName string) (int, error) {
+	r.mu.Lock()
+	r.peerNames = append(r.peerNames, peerName)
+	r.mu.Unlock()
 	return 0, nil
 }
 func (r *recordingSpawn) Stop(string) error                   { return nil }
@@ -96,28 +100,6 @@ func waitForMessage(t *testing.T, spawn *recordingSpawn) []string {
 	return spawn.messages()
 }
 
-// TestSyncCliTitleRenamesTheCli verifies quant pushes its session name into the
-// CLI once it is ready, so the title Remote Control shows on a phone matches
-// the name the session has in quant.
-func TestSyncCliTitleRenamesTheCli(t *testing.T) {
-	session := entity.Session{ID: "s1", Name: "qa runner", SessionType: sessiontype.Claude, RepoID: "r1"}
-	spawn := &recordingSpawn{}
-	s := &sessionManagerService{
-		spawnProcess:    spawn,
-		sessionActivity: readyActivity{ready: true},
-		findSession:     titleSessionFinder{session: session},
-		findRepo:        titleRepoFinder{repo: &entity.Repo{ID: "r1", Name: "quant"}},
-		updateSession:   noopSessionUpdater{},
-	}
-
-	s.syncCliTitle(session)
-
-	msgs := waitForMessage(t, spawn)
-	if len(msgs) == 0 || msgs[0] != "/rename quant-qa runner" {
-		t.Fatalf("expected the CLI title to be repo-qualified, got %v", msgs)
-	}
-}
-
 // TestCliTitleForQualifiesWithRepo covers the title itself: session names are
 // only unique within a repo, so the repo has to be part of the title.
 func TestCliTitleForQualifiesWithRepo(t *testing.T) {
@@ -167,34 +149,37 @@ func TestCliTitleForQualifiesWithRepo(t *testing.T) {
 	}
 }
 
-// TestSyncCliTitleSkips covers the cases that must stay silent: terminal
-// sessions have no CLI title, and a nameless session has nothing to push.
-func TestSyncCliTitleSkips(t *testing.T) {
-	cases := []struct {
-		name    string
-		session entity.Session
-	}{
-		{name: "terminal session", session: entity.Session{ID: "s1", Name: "shell", SessionType: sessiontype.Terminal}},
-		{name: "blank name", session: entity.Session{ID: "s2", Name: "   ", SessionType: sessiontype.Claude}},
+// TestResumeLaunchesTheCliWithItsPeerName verifies the session's name reaches
+// the CLI as a launch argument (--name), so nothing has to be typed into the
+// terminal to set it — and it is the name other sessions message it by.
+func TestResumeLaunchesTheCliWithItsPeerName(t *testing.T) {
+	session := entity.Session{ID: "s1", Name: "qa runner", SessionType: sessiontype.Claude, RepoID: "r1", McpToken: "tok"}
+	spawn := &recordingSpawn{}
+	s := &sessionManagerService{
+		spawnProcess:    spawn,
+		sessionActivity: readyActivity{ready: true},
+		findSession:     titleSessionFinder{session: session},
+		findRepo:        titleRepoFinder{repo: &entity.Repo{ID: "r1", Name: "quant"}},
+		updateSession:   noopSessionUpdater{},
+		loadConfig:      noConfig{},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			spawn := &recordingSpawn{}
-			s := &sessionManagerService{
-				spawnProcess:    spawn,
-				sessionActivity: readyActivity{ready: true},
-				findSession:     titleSessionFinder{session: tc.session},
-				findRepo:        titleRepoFinder{},
-				updateSession:   noopSessionUpdater{},
-			}
+	if err := s.ResumeSession("s1", 24, 80); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
 
-			s.syncCliTitle(tc.session)
-
-			time.Sleep(150 * time.Millisecond)
-			if msgs := spawn.messages(); len(msgs) != 0 {
-				t.Errorf("expected nothing to be typed, got %v", msgs)
-			}
-		})
+	spawn.mu.Lock()
+	names := append([]string(nil), spawn.peerNames...)
+	spawn.mu.Unlock()
+	if len(names) != 1 || names[0] != "quant-qa runner" {
+		t.Fatalf("expected the CLI to be launched with --name quant-qa runner, got %v", names)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if msgs := spawn.messages(); len(msgs) != 0 {
+		t.Errorf("nothing should be typed into the session at start, got %v", msgs)
 	}
 }
+
+type noConfig struct{}
+
+func (noConfig) LoadConfig() (*entity.Config, error) { return nil, nil }

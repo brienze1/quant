@@ -59,6 +59,29 @@ func personaArgs() []string {
 	return []string{"--append-system-prompt", "$QUANT_BASE_PERSONA"}
 }
 
+// peerSettingsJSON is the --settings payload every claude session gets so
+// messages from other sessions are delivered rather than held.
+const peerSettingsJSON = `{"crossSessionInbound":"accept"}`
+
+// peerArgs returns the --name / --settings arguments for peer messaging. The
+// values are env-var references expanded by the eval in Spawn (see peerEnv).
+func peerArgs(peerName string) []string {
+	args := []string{"--settings", `"$QUANT_PEER_SETTINGS"`}
+	if strings.TrimSpace(peerName) != "" {
+		args = append(args, "--name", `"$QUANT_PEER_NAME"`)
+	}
+	return args
+}
+
+// peerEnv returns the env vars peerArgs refers to.
+func peerEnv(peerName string) []string {
+	env := []string{"QUANT_PEER_SETTINGS=" + peerSettingsJSON}
+	if name := strings.TrimSpace(peerName); name != "" {
+		env = append(env, "QUANT_PEER_NAME="+name)
+	}
+	return env
+}
+
 // defaultMCPToolTimeoutMS is the MCP_TOOL_TIMEOUT value (milliseconds) injected
 // into every claude session quant spawns. The claude CLI's MCP client aborts any
 // tool call on HTTP-transport MCP servers after a hardcoded 60s default ("The
@@ -245,7 +268,7 @@ func (m *processManager) outputPath(sessionID string) string {
 
 // Spawn starts a process in a PTY and streams output to the frontend.
 // For "claude" sessions it launches the Claude CLI; for "terminal" sessions it launches a shell.
-func (m *processManager) Spawn(sessionID string, sessionType string, directory string, repoPath string, conversationID string, skipPermissions bool, model string, extraCliArgs string, rows uint16, cols uint16, noFlicker bool, cliCommand string, mcpToken string) (int, error) {
+func (m *processManager) Spawn(sessionID string, sessionType string, directory string, repoPath string, conversationID string, skipPermissions bool, model string, extraCliArgs string, rows uint16, cols uint16, noFlicker bool, cliCommand string, mcpToken string, peerName string) (int, error) {
 	// Stop any existing process for this session.
 	m.mu.RLock()
 	_, exists := m.processes[sessionID]
@@ -289,6 +312,14 @@ func (m *processManager) Spawn(sessionID string, sessionType string, directory s
 		// $QUANT_BASE_PERSONA token flows through the same shellQuote+eval path as the
 		// other args; the env var is set below. Opt-out via QUANT_SKIP_PERSONA=1.
 		args = append(args, personaArgs()...)
+		// Peer messaging: sessions talk to each other through Claude Code's own
+		// SendMessage, which addresses a session by its name. --name gives it
+		// quant's name from the first frame, and crossSessionInbound=accept
+		// delivers peer messages straight away instead of holding them for
+		// approval when the two sessions run in different permission modes.
+		// Both go through env vars (expanded inside double quotes by the eval
+		// below) so a name with spaces or the JSON's quotes survive re-parsing.
+		args = append(args, peerArgs(peerName)...)
 
 		// Build the full command string and run it via a login shell.
 		// We explicitly source the user's interactive shell config (~/.zshrc or ~/.bashrc)
@@ -328,6 +359,9 @@ func (m *processManager) Spawn(sessionID string, sessionType string, directory s
 	// Carry the session id so the child claude process can scope its mindmap
 	// MCP calls (the quant MCP server reads this via the X-Quant-Session header).
 	baseEnv = append(baseEnv, fmt.Sprintf("QUANT_SESSION_ID=%s", sessionID))
+	if sessionType != "terminal" {
+		baseEnv = append(baseEnv, peerEnv(peerName)...)
+	}
 	// The token proves the request really comes from this session. The id alone
 	// is not proof — list_sessions hands every id out — so the MCP server
 	// authenticates by token and locks the caller to its own workspace.
@@ -451,7 +485,7 @@ func (m *processManager) Spawn(sessionID string, sessionType string, directory s
 			_ = os.Truncate(m.outputPath(sessionID), 0)
 
 			// Respawn fresh with --session-id.
-			newPid, err := m.Spawn(sessionID, sessionType, directory, repoPath, "", skipPermissions, model, extraCliArgs, rows, cols, noFlicker, cliCommand, mcpToken)
+			newPid, err := m.Spawn(sessionID, sessionType, directory, repoPath, "", skipPermissions, model, extraCliArgs, rows, cols, noFlicker, cliCommand, mcpToken, peerName)
 			if err == nil && m.ctx != nil {
 				// Notify frontend of the new PID via a restart event.
 				remote.Emit(m.ctx, "session:restarted", map[string]interface{}{
@@ -495,9 +529,8 @@ func (m *processManager) Stop(sessionID string) error {
 }
 
 // SendMessage delivers input to the PTY (see input.go for how text is framed
-// and chunked). It also arms the user-typing guard (lastUserInputAt) — note
-// that MCP send_message flows through here too, so agent-driven sends arm the
-// guard as well.
+// and chunked). It also arms the user-typing guard (lastUserInputAt) — quant-injected
+// input (voice kickoffs, /rename) flows through here too and arms it as well.
 func (m *processManager) SendMessage(sessionID string, message string) error {
 	m.mu.RLock()
 	cp, exists := m.processes[sessionID]

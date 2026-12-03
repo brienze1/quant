@@ -201,12 +201,9 @@ type Config struct {
 	// SystemNotifications enables the native desktop notification that
 	// accompanies the toast. It is independent of Notifications, so the toast
 	// can stay on while the OS stays quiet.
-	SystemNotifications bool `json:"systemNotifications"`
-	// SessionMessaging lets a session send input to another session through the
-	// quant MCP (send_message). Off means sessions cannot type into each other.
-	SessionMessaging bool       `json:"sessionMessaging"`
-	AutoUpdate       bool       `json:"autoUpdate"`
-	Shortcuts        []Shortcut `json:"shortcuts"`
+	SystemNotifications bool       `json:"systemNotifications"`
+	AutoUpdate          bool       `json:"autoUpdate"`
+	Shortcuts           []Shortcut `json:"shortcuts"`
 
 	// Git & Branches
 	AutoPull            bool              `json:"autoPull"`
@@ -276,7 +273,6 @@ func NewDefaultConfig() Config {
 		StartOnLogin:        false,
 		Notifications:       true,
 		SystemNotifications: true,
-		SessionMessaging:    true,
 		AutoUpdate:          true,
 		Shortcuts:           []Shortcut{},
 

@@ -45,7 +45,6 @@ type SaveConfigRequest struct {
 	StartOnLogin        bool          `json:"startOnLogin"`
 	Notifications       bool          `json:"notifications"`
 	SystemNotifications bool          `json:"systemNotifications"`
-	SessionMessaging    bool          `json:"sessionMessaging"`
 	AutoUpdate          bool          `json:"autoUpdate"`
 	Shortcuts           []ShortcutDTO `json:"shortcuts"`
 
@@ -106,7 +105,6 @@ type ConfigResponse struct {
 	StartOnLogin        bool          `json:"startOnLogin"`
 	Notifications       bool          `json:"notifications"`
 	SystemNotifications bool          `json:"systemNotifications"`
-	SessionMessaging    bool          `json:"sessionMessaging"`
 	AutoUpdate          bool          `json:"autoUpdate"`
 	Shortcuts           []ShortcutDTO `json:"shortcuts"`
 
@@ -180,7 +178,6 @@ func ConfigResponseFromEntity(cfg entity.Config) ConfigResponse {
 		StartOnLogin:          cfg.StartOnLogin,
 		Notifications:         cfg.Notifications,
 		SystemNotifications:   cfg.SystemNotifications,
-		SessionMessaging:      cfg.SessionMessaging,
 		AutoUpdate:            cfg.AutoUpdate,
 		Shortcuts:             shortcuts,
 		AutoPull:              cfg.AutoPull,
@@ -270,7 +267,6 @@ func (r SaveConfigRequest) ToEntity() entity.Config {
 		StartOnLogin:          r.StartOnLogin,
 		Notifications:         r.Notifications,
 		SystemNotifications:   r.SystemNotifications,
-		SessionMessaging:      r.SessionMessaging,
 		AutoUpdate:            r.AutoUpdate,
 		Shortcuts:             shortcuts,
 		AutoPull:              r.AutoPull,

@@ -34,10 +34,6 @@ export interface Session {
   claudeConvId: string;
   pid: number;
   sortOrder: number;
-  /** "both" = sends and receives, "out" = send-only (rejects incoming) */
-  messagingMode: "both" | "out";
-  /** sessions this one may message; empty means any session */
-  messagingPeers: string[];
   createdAt: string;
   updatedAt: string;
   lastActiveAt: string;
@@ -249,7 +245,6 @@ export interface Config {
   startOnLogin: boolean;
   notifications: boolean;
   systemNotifications: boolean;
-  sessionMessaging: boolean;
   autoUpdate: boolean;
   shortcuts: Shortcut[];
 

@@ -434,7 +434,7 @@ func (s *sessionManagerService) StartSession(id string, rows int, cols int) erro
 	}
 
 	repoPath := s.repoPathForSession(session)
-	pid, err := s.spawnProcess.Spawn(session.ID, session.SessionType, session.Directory, repoPath, session.ClaudeConvID, session.SkipPermissions, session.Model, session.ExtraCliArgs, uint16(rows), uint16(cols), session.NoFlicker, session.CliCommand, token)
+	pid, err := s.spawnProcess.Spawn(session.ID, session.SessionType, session.Directory, repoPath, session.ClaudeConvID, session.SkipPermissions, session.Model, session.ExtraCliArgs, uint16(rows), uint16(cols), session.NoFlicker, session.CliCommand, token, s.cliTitleFor(*session))
 	if err != nil {
 		_ = s.updateSession.UpdateStatus(id, sessionstatus.Error)
 		return fmt.Errorf("failed to spawn process: %w", err)
@@ -456,10 +456,6 @@ func (s *sessionManagerService) StartSession(id string, rows int, cols int) erro
 
 	s.persistActiveSessionID(id)
 
-	// Push quant's name into the CLI so its reported title — what Remote
-	// Control shows on a phone — matches the session name here.
-	s.syncCliTitle(*session)
-
 	return nil
 }
 
@@ -480,7 +476,7 @@ func (s *sessionManagerService) ResumeSession(id string, rows int, cols int) err
 	}
 
 	repoPath := s.repoPathForSession(session)
-	pid, err := s.spawnProcess.Spawn(session.ID, session.SessionType, session.Directory, repoPath, session.ClaudeConvID, session.SkipPermissions, session.Model, session.ExtraCliArgs, uint16(rows), uint16(cols), session.NoFlicker, session.CliCommand, token)
+	pid, err := s.spawnProcess.Spawn(session.ID, session.SessionType, session.Directory, repoPath, session.ClaudeConvID, session.SkipPermissions, session.Model, session.ExtraCliArgs, uint16(rows), uint16(cols), session.NoFlicker, session.CliCommand, token, s.cliTitleFor(*session))
 	if err != nil {
 		_ = s.updateSession.UpdateStatus(id, sessionstatus.Error)
 		return fmt.Errorf("failed to resume process: %w", err)
@@ -497,10 +493,6 @@ func (s *sessionManagerService) ResumeSession(id string, rows int, cols int) err
 	}
 
 	s.persistActiveSessionID(id)
-
-	// Push quant's name into the CLI so its reported title — what Remote
-	// Control shows on a phone — matches the session name here.
-	s.syncCliTitle(*session)
 
 	return nil
 }
@@ -766,126 +758,6 @@ func (s *sessionManagerService) ensureMcpToken(session *entity.Session) (string,
 	return session.McpToken, nil
 }
 
-// SetSessionMessaging updates a session's messaging policy: the direction mode
-// and the allowlist of sessions it may message. An empty allowlist means every
-// session is allowed, which is the default.
-func (s *sessionManagerService) SetSessionMessaging(sessionID string, mode string, peers []string) error {
-	session, err := s.findSession.FindByID(sessionID)
-	if err != nil {
-		return fmt.Errorf("failed to find session: %w", err)
-	}
-	if session == nil {
-		return fmt.Errorf("session not found: %s", sessionID)
-	}
-
-	switch mode {
-	case "", entity.MessagingBoth:
-		session.MessagingMode = entity.MessagingBoth
-	case entity.MessagingOut:
-		session.MessagingMode = entity.MessagingOut
-	default:
-		return fmt.Errorf("invalid messaging mode %q: must be %q or %q", mode, entity.MessagingBoth, entity.MessagingOut)
-	}
-
-	// Drop blanks, duplicates and self-links so the stored list is exactly what
-	// the UI and the MCP tools read back. A peer in another workspace is a hard
-	// error rather than a silent drop: sessions never reach across workspaces,
-	// and a link that looked saved but was not would be worse than a refusal.
-	cleaned := make([]string, 0, len(peers))
-	seen := map[string]bool{sessionID: true}
-	for _, id := range peers {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] {
-			continue
-		}
-		if err := s.requireSameWorkspace(session, id); err != nil {
-			return err
-		}
-		seen[id] = true
-		cleaned = append(cleaned, id)
-	}
-	session.MessagingPeers = cleaned
-	session.UpdatedAt = time.Now()
-
-	return s.updateSession.Update(*session)
-}
-
-// requireSameWorkspace rejects a peer that lives in another workspace. The
-// workspace boundary is not configurable, so it is enforced here as well as in
-// the MCP layer — the session page writes through this path, not that one.
-func (s *sessionManagerService) requireSameWorkspace(session *entity.Session, peerID string) error {
-	peer, err := s.findSession.FindByID(peerID)
-	if err != nil {
-		return fmt.Errorf("failed to find peer session: %w", err)
-	}
-	if peer == nil {
-		return fmt.Errorf("session not found: %s", peerID)
-	}
-	if peer.WorkspaceID != session.WorkspaceID {
-		return fmt.Errorf("session %s is in another workspace — sessions can only be linked within one workspace", peer.Name)
-	}
-
-	return nil
-}
-
-// LinkSessionPeer adds a session to another session's messaging allowlist.
-// Linking the first peer narrows the session from "may message anyone" to
-// "may message its linked sessions only".
-func (s *sessionManagerService) LinkSessionPeer(sessionID string, peerID string) error {
-	session, err := s.findSession.FindByID(sessionID)
-	if err != nil {
-		return fmt.Errorf("failed to find session: %w", err)
-	}
-	if session == nil {
-		return fmt.Errorf("session not found: %s", sessionID)
-	}
-	if peerID == sessionID {
-		return fmt.Errorf("a session cannot link to itself: %s", sessionID)
-	}
-
-	if err := s.requireSameWorkspace(session, peerID); err != nil {
-		return err
-	}
-
-	for _, id := range session.MessagingPeers {
-		if id == peerID {
-			return nil // already linked
-		}
-	}
-
-	session.MessagingPeers = append(session.MessagingPeers, peerID)
-	session.UpdatedAt = time.Now()
-
-	return s.updateSession.Update(*session)
-}
-
-// UnlinkSessionPeer removes a session from another session's allowlist.
-// Removing the last link restores "may message anyone".
-func (s *sessionManagerService) UnlinkSessionPeer(sessionID string, peerID string) error {
-	session, err := s.findSession.FindByID(sessionID)
-	if err != nil {
-		return fmt.Errorf("failed to find session: %w", err)
-	}
-	if session == nil {
-		return fmt.Errorf("session not found: %s", sessionID)
-	}
-
-	remaining := make([]string, 0, len(session.MessagingPeers))
-	for _, id := range session.MessagingPeers {
-		if id != peerID {
-			remaining = append(remaining, id)
-		}
-	}
-	if len(remaining) == len(session.MessagingPeers) {
-		return nil // nothing linked
-	}
-
-	session.MessagingPeers = remaining
-	session.UpdatedAt = time.Now()
-
-	return s.updateSession.Update(*session)
-}
-
 // UpdateSessionWorkspace moves a session to a different workspace.
 func (s *sessionManagerService) UpdateSessionWorkspace(id string, workspaceID string) error {
 	session, err := s.findSession.FindByID(id)
@@ -900,15 +772,8 @@ func (s *sessionManagerService) UpdateSessionWorkspace(id string, workspaceID st
 	return s.updateSession.Update(*session)
 }
 
-// syncCliTitleTimeout bounds the wait for the CLI to come up before the title
-// is pushed into it.
-const (
-	syncCliTitleTimeout      = 60 * time.Second
-	syncCliTitlePollInterval = 250 * time.Millisecond
-	syncCliTitleQuietPeriod  = 1500 * time.Millisecond
-)
-
-// cliTitleFor builds the title pushed into the CLI: "<repo>-<session>". Session
+// cliTitleFor builds the name the CLI is launched with (--name): "<repo>-<session>".
+// It is also the name other sessions address this one by with SendMessage. Session
 // names are only unique within a repo, so the repo has to be part of the title
 // — otherwise two sessions called "qa" in different repos are indistinguishable
 // in the phone's Remote Control list. A session with no repo keeps its bare
@@ -929,40 +794,6 @@ func (s *sessionManagerService) cliTitleFor(session entity.Session) string {
 	}
 
 	return repoName + "-" + name
-}
-
-// syncCliTitle tells the claude CLI what this session is called, so the title
-// it reports — which is what Claude Code Remote Control shows on a phone —
-// matches the session in quant. Without this the CLI invents its own title from
-// the first prompt and the two never agree.
-//
-// It waits for the CLI to render and go quiet before typing, the same readiness
-// gate other injected input uses, then submits /rename. Best-effort throughout: a
-// session that never becomes ready simply keeps the CLI's own title.
-func (s *sessionManagerService) syncCliTitle(session entity.Session) {
-	if session.SessionType == sessiontype.Terminal || s.sessionActivity == nil {
-		return
-	}
-	name := s.cliTitleFor(session)
-	if name == "" {
-		return
-	}
-
-	go func() {
-		deadline := time.Now().Add(syncCliTitleTimeout)
-		for time.Now().Before(deadline) {
-			activity, ok := s.sessionActivity.Activity(session.ID)
-			if ok && !activity.LastOutputAt.IsZero() && !activity.Busy &&
-				time.Since(activity.LastOutputAt) >= syncCliTitleQuietPeriod {
-				if err := s.SendMessageAndSubmit(session.ID, "/rename "+name); err != nil {
-					log.Printf("title sync: failed to inject /rename into session %s: %v", session.ID, err)
-				}
-				return
-			}
-			time.Sleep(syncCliTitlePollInterval)
-		}
-		log.Printf("title sync: session %s never became ready, leaving the CLI title as-is", session.ID)
-	}()
 }
 
 // RenameSession updates the name of a session. For a running claude session it

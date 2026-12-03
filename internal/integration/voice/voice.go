@@ -53,7 +53,7 @@ const sherpaSTTModel = "whisper-small.en"
 // TUI treats a carriage return arriving in the same write as the message text as
 // a multi-line newline rather than a submit; delivering Enter as a separate
 // keystroke after a short delay lets the TUI process the pasted text first so the
-// return is read as a submit. Mirrors the MCP send_message auto-submit primitive.
+// return is read as a submit. Mirrors the session input auto-submit primitive.
 const kickoffSubmitDelay = 120 * time.Millisecond
 
 // VoicePersona is the kickoff message injected (as a normal, auto-submitted user
@@ -184,7 +184,7 @@ func (c *voiceController) VoiceListenExtend(requestId string) error {
 
 // StartVoiceSession kicks a running session into the voice conversation loop by
 // injecting the VoicePersona message and auto-submitting it (Enter delivered as a
-// separate keystroke, mirroring the MCP send_message primitive so the Claude CLI
+// separate keystroke, mirroring the session input auto-submit so the Claude CLI
 // TUI reads it as a submit, not a multi-line newline). The agent then drives the
 // loop itself via the voice_* MCP tools, bridged to the frontend audio pipeline.
 //
@@ -218,7 +218,7 @@ func (c *voiceController) StartVoiceSession(sessionId string) error {
 
 	// Submit the message: the CLI TUI treats a carriage return in the same write
 	// as the text as a newline, so deliver Enter as a discrete keystroke after a
-	// short delay (same approach as the MCP send_message auto-submit).
+	// short delay (same approach as the session input auto-submit).
 	time.Sleep(kickoffSubmitDelay)
 	if err := c.sessions.SendMessage(sessionId, "\r"); err != nil {
 		return fmt.Errorf("voice persona typed but submit (Enter) failed for session %s: %w", sessionId, err)
