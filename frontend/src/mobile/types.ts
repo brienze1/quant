@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import type { Repo, Task, Session, Workspace } from "../types";
 
-/** The five bottom-bar destinations. "more" opens a sheet, not a body view. */
-export type MobileTab = "chat" | "terminal" | "crew" | "jobs" | "more";
+/** The four bottom-bar destinations. "more" opens a sheet, not a body view. */
+export type MobileTab = "chat" | "terminal" | "jobs" | "more";
 
 /** Host actions the drawer / sheets ask the App to perform. */
 export type MobileAction =
@@ -40,8 +40,6 @@ export interface MobileAppBag {
   /** id of the session currently focused in the host app, or null. */
   activeSessionId: string | null;
 
-  /** Real crew worker count for the active supervisor (0 = no badge). */
-  crewBadge?: number;
   /** All workspaces, for the mobile workspace switcher in the More sheet. */
   workspaces: Workspace[];
   /** id of the currently active workspace. */
@@ -76,8 +74,6 @@ export interface MobileAppBag {
   renderChat?: () => ReactNode;
   /** Terminal tab body (a separate embedded-terminal <TerminalPane/>). */
   renderTerminal?: () => ReactNode;
-  /** Crew tab body (<CrewPane supervisor=… workers=… />). */
-  renderCrew?: () => ReactNode;
   /** Jobs tab body (<JobsView jobs=… agents=… />). */
   renderJobs?: () => ReactNode;
   /** Files sheet body (<FilesPanel session=… />). */

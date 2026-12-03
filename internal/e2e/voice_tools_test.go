@@ -76,7 +76,6 @@ func TestVoiceToolsRoundTrip(t *testing.T) {
 		injector.JobGroupManager(),
 		injector.MindmapManager(),
 		injector.FileManager(),
-		injector.CrewManager(),
 		injector.TaskManager(),
 		injector.SessionPersistence(),
 		injector.ConfigPersistence(),

@@ -31,6 +31,3 @@ export function MoTerminal() {
   return <MoEmpty icon="terminal" label="No session open" sub="Open a session from ☰ to attach its terminal here." />;
 }
 
-export function MoCrew() {
-  return <MoEmpty icon="users" label="No crew" sub="Assign sessions to a supervisor in the Quant desktop app to run a crew — the roster and inbox appear here." />;
-}

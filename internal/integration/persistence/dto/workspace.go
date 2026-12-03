@@ -13,7 +13,7 @@ type WorkspaceRow struct {
 	Name             string
 	ClaudeConfigPath string
 	McpConfigPath    string
-	CrewCliCommand   string
+	AgentCliCommand  string
 	CreatedAt        string
 	UpdatedAt        string
 }
@@ -28,7 +28,7 @@ func (r WorkspaceRow) ToEntity() entity.Workspace {
 		Name:             r.Name,
 		ClaudeConfigPath: r.ClaudeConfigPath,
 		McpConfigPath:    r.McpConfigPath,
-		CrewCliCommand:   r.CrewCliCommand,
+		AgentCliCommand:  r.AgentCliCommand,
 		CreatedAt:        createdAt,
 		UpdatedAt:        updatedAt,
 	}
@@ -41,7 +41,7 @@ func WorkspaceRowFromEntity(workspace entity.Workspace) WorkspaceRow {
 		Name:             workspace.Name,
 		ClaudeConfigPath: workspace.ClaudeConfigPath,
 		McpConfigPath:    workspace.McpConfigPath,
-		CrewCliCommand:   workspace.CrewCliCommand,
+		AgentCliCommand:  workspace.AgentCliCommand,
 		CreatedAt:        workspace.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:        workspace.UpdatedAt.Format(time.RFC3339),
 	}

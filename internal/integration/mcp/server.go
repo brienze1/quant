@@ -49,7 +49,6 @@ type QuantMCPServer struct {
 	jobGroupManager  appAdapter.JobGroupManager
 	mindmapManager   appAdapter.MindmapManager
 	fileManager      appAdapter.FileManager
-	crewManager      appAdapter.CrewManager
 	taskManager      appAdapter.TaskManager
 	findSession      usecase.FindSession
 	loadConfig       usecase.LoadConfig
@@ -61,7 +60,7 @@ type QuantMCPServer struct {
 
 // NewQuantMCPServer creates a new MCP server with all management tools registered.
 // It tries the default port first, then probes up to 10 consecutive ports to find one that's free.
-func NewQuantMCPServer(jobManager appAdapter.JobManager, agentManager appAdapter.AgentManager, sessionManager appAdapter.SessionManager, workspaceManager appAdapter.WorkspaceManager, repoManager appAdapter.RepoManager, jobGroupManager appAdapter.JobGroupManager, mindmapManager appAdapter.MindmapManager, fileManager appAdapter.FileManager, crewManager appAdapter.CrewManager, taskManager appAdapter.TaskManager, findSession usecase.FindSession, loadConfig usecase.LoadConfig, voiceBridge *voice.Bridge) *QuantMCPServer {
+func NewQuantMCPServer(jobManager appAdapter.JobManager, agentManager appAdapter.AgentManager, sessionManager appAdapter.SessionManager, workspaceManager appAdapter.WorkspaceManager, repoManager appAdapter.RepoManager, jobGroupManager appAdapter.JobGroupManager, mindmapManager appAdapter.MindmapManager, fileManager appAdapter.FileManager, taskManager appAdapter.TaskManager, findSession usecase.FindSession, loadConfig usecase.LoadConfig, voiceBridge *voice.Bridge) *QuantMCPServer {
 	mcpServer := server.NewMCPServer("quant", "1.0.0")
 
 	s := &QuantMCPServer{
@@ -73,7 +72,6 @@ func NewQuantMCPServer(jobManager appAdapter.JobManager, agentManager appAdapter
 		jobGroupManager:  jobGroupManager,
 		mindmapManager:   mindmapManager,
 		fileManager:      fileManager,
-		crewManager:      crewManager,
 		taskManager:      taskManager,
 		findSession:      findSession,
 		loadConfig:       loadConfig,
@@ -716,7 +714,7 @@ Returns the created session object with generated ID. The session starts in 'idl
 		mcp.NewTool("create_task",
 			mcp.WithDescription(`Create a task in a repository. A task groups sessions under a repo (Repo → Task → Session). Returns the created task's id, tag, name and repoId. Reuse the id as create_session's taskId.`),
 			mcp.WithString("repoId", mcp.Required(), mcp.Description("Repository ID to create the task in (get from list_repos)")),
-			mcp.WithString("tag", mcp.Required(), mcp.Description("Short tag for the task (e.g. 'auth', 'crew')")),
+			mcp.WithString("tag", mcp.Required(), mcp.Description("Short tag for the task (e.g. 'auth', 'billing')")),
 			mcp.WithString("name", mcp.Description("Human-readable task name")),
 		),
 		s.handleCreateTask,
@@ -760,7 +758,6 @@ Returns the created session object with generated ID. The session starts in 'idl
 			mcp.WithString("id", mcp.Required(), mcp.Description("Session ID (must be running)")),
 			mcp.WithString("message", mcp.Required(), mcp.Description("Message text to send to the session")),
 			mcp.WithBoolean("submit", mcp.Description("Press Enter after the message to submit it. Default: true. Set false to only type the text without submitting.")),
-			mcp.WithBoolean("outsideCrew", mcp.Description("Bypass crew scoping. Once your session has crew workers, send_message is limited to yourself, your supervisor and your worker subtree; set true to message a session outside your crew. Default: false.")),
 		),
 		s.handleSendMessage,
 	)
@@ -825,73 +822,6 @@ Returns the created session object with generated ID. The session starts in 'idl
 			mcp.WithString("repoId", mcp.Description("Repository ID whose path is used as the directory (get from list_repos)")),
 		),
 		s.handleListAdoptableSessions,
-	)
-
-	// -----------------------------------------------------------------------
-	// Crew tools — supervisor/worker session orchestration.
-	// -----------------------------------------------------------------------
-
-	mcpServer.AddTool(
-		mcp.NewTool("assign_session",
-			mcp.WithDescription(`Assign a session to a crew as YOUR worker (or another supervisor's). Identify the worker either by sessionId, or by name+repoId (adopts the most-recently-active non-archived claude session with that name in the repo). The worker reports back with report_to_supervisor and its reports queue in the supervisor's inbox. Both sessions must be non-archived claude sessions. Assigning an already-assigned worker moves it to the new supervisor.`),
-			mcp.WithString("sessionId", mcp.Description("Worker session ID to assign (get from list_sessions). Omit to resolve by name+repoId instead.")),
-			mcp.WithString("name", mcp.Description("Worker session name — provide with repoId as an alternative to sessionId.")),
-			mcp.WithString("repoId", mcp.Description("Repository ID for name resolution (get from list_repos). Required when using name.")),
-			mcp.WithString("supervisorSessionId", mcp.Description("Supervisor session ID. Omit to use THIS session as the supervisor (requires calling from within a quant session).")),
-		),
-		s.handleAssignSession,
-	)
-
-	mcpServer.AddTool(
-		mcp.NewTool("unassign_session",
-			mcp.WithDescription(`Remove a worker session from its crew. The worker keeps running; it just stops reporting to a supervisor.`),
-			mcp.WithString("sessionId", mcp.Required(), mcp.Description("Worker session ID to unassign")),
-		),
-		s.handleUnassignSession,
-	)
-
-	mcpServer.AddTool(
-		mcp.NewTool("list_crew",
-			mcp.WithDescription(`List a session's crew: its supervisor (or null) and its workers with name, status, queued report count and last report. Reads THIS session's crew by default; pass 'sessionId' to inspect another session's crew.`),
-			mcp.WithString("sessionId", mcp.Description("Session ID to inspect. Omit to inspect THIS session's crew.")),
-		),
-		s.handleListCrew,
-	)
-
-	mcpServer.AddTool(
-		mcp.NewTool("report_to_supervisor",
-			mcp.WithDescription(`Report progress to YOUR supervisor. The report is queued in the supervisor's inbox and injected into its terminal when it is idle. Requires this session to be assigned to a crew (see assign_session). Keep the summary short — at most 3 sentences.`),
-			mcp.WithString("type", mcp.Required(), mcp.Description("Report type: done | progress | question | blocked"), mcp.Enum("done", "progress", "question", "blocked")),
-			mcp.WithString("summary", mcp.Required(), mcp.Description("Short summary of the report (max ~3 sentences)")),
-		),
-		s.handleReportToSupervisor,
-	)
-
-	mcpServer.AddTool(
-		mcp.NewTool("crew_dispatch",
-			mcp.WithDescription(`Dispatch work to a crew worker session supervised by THIS session. The worker is resolved by sessionId, or by name+repoId — adopting the most recently active non-archived claude session with that name in the repo, else creating a new one. It is assigned to your crew, started if needed, and — once its CLI is ready — receives the prompt plus a reporting contract telling it to report back with report_to_supervisor. Requires calling from within a quant session (the caller becomes the supervisor). promptDelivered:false in the result means the worker CLI never became ready within 60s — inspect it with get_session_output.`),
-			mcp.WithString("prompt", mcp.Required(), mcp.Description("The task prompt delivered to the worker (the reporting contract is appended automatically)")),
-			mcp.WithString("sessionId", mcp.Description("Existing session to use as the worker. Omit to resolve by name+repoId.")),
-			mcp.WithString("name", mcp.Description("Worker session name — adopts the most recently active non-archived claude session with this name in the repo, else creates one")),
-			mcp.WithString("repoId", mcp.Description("Repository the worker session belongs to (required with name; get from list_repos)")),
-			mcp.WithBoolean("useWorktree", mcp.Description("Create a newly created worker session in a git worktree. Default: false")),
-			mcp.WithString("model", mcp.Description("Claude model for a newly created worker session")),
-			mcp.WithBoolean("skipPermissions", mcp.Description("Create the worker with --dangerously-skip-permissions. Default: false")),
-			mcp.WithNumber("expectedByMinutes", mcp.Description("Set a watchdog: expect the worker's first report within this many minutes")),
-			mcp.WithString("taskId", mcp.Description("File a newly created worker under this task. Defaults to YOUR task, else a 'crew' task in the repo.")),
-			mcp.WithString("taskTag", mcp.Description("File a newly created worker under the task with this tag in the repo; created if none matches")),
-			mcp.WithString("taskName", mcp.Description("Name for the task when taskTag creates a new one")),
-		),
-		s.handleCrewDispatch,
-	)
-
-	mcpServer.AddTool(
-		mcp.NewTool("crew_set_watchdog",
-			mcp.WithDescription(`Set a watchdog on one of YOUR crew workers: expect a report within the given number of minutes. Any report from the worker clears its watchdogs. Requires calling from within a quant session; the worker must be assigned to your crew.`),
-			mcp.WithString("sessionId", mcp.Required(), mcp.Description("Worker session ID (must be in your crew)")),
-			mcp.WithNumber("expectedByMinutes", mcp.Required(), mcp.Description("Minutes from now within which a report is expected")),
-		),
-		s.handleCrewSetWatchdog,
 	)
 
 	// -----------------------------------------------------------------------
@@ -2496,7 +2426,7 @@ func (s *QuantMCPServer) workspaceCliCommand(workspaceID string) string {
 	if err != nil || workspace == nil {
 		return ""
 	}
-	return strings.TrimSpace(workspace.CrewCliCommand)
+	return strings.TrimSpace(workspace.AgentCliCommand)
 }
 
 // resolveSessionTask returns the task id a session should be filed under so
@@ -2672,8 +2602,7 @@ func (s *QuantMCPServer) sessionMessagingEnabled() bool {
 }
 
 // attributeMessage prefixes a peer message with the sender's name and id so the
-// recipient knows who to reply to. It mirrors the "[crew · ...]" envelope
-// format used for crew reports.
+// recipient knows who to reply to.
 func (s *QuantMCPServer) attributeMessage(callerID, message string) string {
 	name := callerID
 	if sender, err := s.sessionManager.GetSession(callerID); err == nil && sender != nil && sender.Name != "" {
@@ -2748,8 +2677,7 @@ func (s *QuantMCPServer) handleSendMessage(ctx context.Context, request mcp.Call
 	// Session-to-session messaging can be switched off in settings. This is
 	// only about existing sessions typing into each other, so it is checked for
 	// callers that ARE a quant session; headerless clients (the user's own
-	// tooling driving quant from outside) stay unrestricted, as with crew
-	// scoping below.
+	// tooling driving quant from outside) stay unrestricted.
 	caller := sessionFromCtx(ctx)
 	if caller != "" && caller != id && !s.sessionMessagingEnabled() {
 		return mcp.NewToolResultError("session-to-session messaging is turned off in quant settings (settings → application → session messaging), so sessions cannot send input to each other"), nil
@@ -2764,15 +2692,6 @@ func (s *QuantMCPServer) handleSendMessage(ctx context.Context, request mcp.Call
 		}
 		if target, err := s.sessionManager.GetSession(id); err == nil && target != nil && !target.AcceptsMessages() {
 			return mcp.NewToolResultError(fmt.Sprintf("session %s is set to send-only and does not accept incoming messages", id)), nil
-		}
-	}
-
-	// Crew scoping: once the calling session has workers, messaging outside
-	// its crew (itself, its own supervisor, its worker subtree) is blocked
-	// unless explicitly bypassed. Headerless callers are unrestricted.
-	if caller != "" && !boolArg(request.GetArguments(), "outsideCrew") {
-		if hasWorkers, allowed := s.crewManager.InCrewScope(caller, id); hasWorkers && !allowed {
-			return mcp.NewToolResultError(fmt.Sprintf("session %s is outside your crew (not you, your supervisor, or one of your workers). Use report_to_supervisor for upward reports, or pass outsideCrew:true to bypass crew scoping.", id)), nil
 		}
 	}
 
@@ -2914,290 +2833,6 @@ func (s *QuantMCPServer) handleListAdoptableSessions(_ context.Context, request 
 	}
 
 	return marshalResult(result)
-}
-
-// ---------------------------------------------------------------------------
-// Crew handlers
-// ---------------------------------------------------------------------------
-
-func (s *QuantMCPServer) handleAssignSession(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args := request.GetArguments()
-	sessionID := stringArg(args, "sessionId")
-	if sessionID == "" {
-		name := stringArg(args, "name")
-		repoID := stringArg(args, "repoId")
-		if name == "" {
-			return mcp.NewToolResultError("provide sessionId, or name+repoId, to identify the worker session"), nil
-		}
-		if repoID == "" {
-			return mcp.NewToolResultError("repoId is required when identifying the worker by name"), nil
-		}
-		resolved, err := s.resolveSessionByName(name, repoID)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		sessionID = resolved
-	}
-
-	supervisorID := stringArg(args, "supervisorSessionId")
-	if supervisorID == "" {
-		supervisorID = sessionFromCtx(ctx)
-	}
-	if supervisorID == "" {
-		return mcp.NewToolResultError("no supervisor — pass supervisorSessionId or call from within a quant session (X-Quant-Session header missing)"), nil
-	}
-
-	// A crew never spans workspaces: both ends must be reachable by the caller.
-	if err := s.requireSameWorkspace(ctx, sessionID); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if err := s.requireSameWorkspace(ctx, supervisorID); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	if err := s.crewManager.AssignWorker(sessionID, supervisorID); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	return marshalResult(map[string]any{
-		"assigned":            true,
-		"workerSessionId":     sessionID,
-		"supervisorSessionId": supervisorID,
-	})
-}
-
-// resolveSessionByName finds the most-recently-active non-archived claude
-// session with the given name in the repo, mirroring crew_dispatch's adoption.
-func (s *QuantMCPServer) resolveSessionByName(name, repoID string) (string, error) {
-	sessions, err := s.sessionManager.ListSessions()
-	if err != nil {
-		return "", err
-	}
-	var match *entity.Session
-	for i := range sessions {
-		c := &sessions[i]
-		if c.Name != name || c.RepoID != repoID || c.SessionType != "claude" || c.ArchivedAt != nil {
-			continue
-		}
-		if match == nil || c.LastActiveAt.After(match.LastActiveAt) {
-			match = c
-		}
-	}
-	if match == nil {
-		return "", fmt.Errorf("no non-archived claude session named %q in repo %s", name, repoID)
-	}
-	return match.ID, nil
-}
-
-func (s *QuantMCPServer) handleUnassignSession(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	sessionID, err := requiredString(request, "sessionId")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	if err := s.crewManager.UnassignWorker(sessionID); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	return marshalResult(map[string]any{"unassigned": true, "workerSessionId": sessionID})
-}
-
-func (s *QuantMCPServer) handleListCrew(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	sessionID := stringArg(request.GetArguments(), "sessionId")
-	if sessionID == "" {
-		sessionID = sessionFromCtx(ctx)
-	}
-	if sessionID == "" {
-		return mcp.NewToolResultError("no session in scope — pass sessionId or call from within a quant session"), nil
-	}
-
-	supervisorAssignment, err := s.crewManager.GetSupervisor(sessionID)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	var supervisor any
-	if supervisorAssignment != nil {
-		supervisor = supervisorAssignment.SupervisorSessionID
-	}
-
-	assignments, err := s.crewManager.GetCrew(sessionID)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	// Queued report counts and last report per worker, from this session's inbox.
-	queuedByWorker := make(map[string]int)
-	if inbox, err := s.crewManager.GetInbox(sessionID, false); err == nil {
-		for _, envelope := range inbox {
-			queuedByWorker[envelope.FromSessionID]++
-		}
-	}
-	latestByWorker := make(map[string]entity.CrewEnvelope)
-	if all, err := s.crewManager.GetInbox(sessionID, true); err == nil {
-		for _, envelope := range all {
-			if latest, ok := latestByWorker[envelope.FromSessionID]; !ok || envelope.CreatedAt.After(latest.CreatedAt) {
-				latestByWorker[envelope.FromSessionID] = envelope
-			}
-		}
-	}
-
-	workers := make([]map[string]any, 0, len(assignments))
-	for _, assignment := range assignments {
-		worker := map[string]any{
-			"sessionId":     assignment.WorkerSessionID,
-			"name":          "",
-			"status":        "",
-			"queuedReports": queuedByWorker[assignment.WorkerSessionID],
-		}
-		if session, err := s.sessionManager.GetSession(assignment.WorkerSessionID); err == nil && session != nil {
-			worker["name"] = session.Name
-			worker["status"] = session.Status
-		}
-		if latest, ok := latestByWorker[assignment.WorkerSessionID]; ok {
-			worker["lastReportType"] = latest.Type
-			worker["lastReportAt"] = latest.CreatedAt.Format(time.RFC3339)
-		}
-		workers = append(workers, worker)
-	}
-
-	return marshalResult(map[string]any{
-		"sessionId":  sessionID,
-		"supervisor": supervisor,
-		"workers":    workers,
-	})
-}
-
-func (s *QuantMCPServer) handleReportToSupervisor(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	reportType, err := requiredString(request, "type")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	summary, err := requiredString(request, "summary")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	caller := sessionFromCtx(ctx)
-	if caller == "" {
-		return mcp.NewToolResultError("report_to_supervisor requires the calling session context (X-Quant-Session header) — call it from within a quant session"), nil
-	}
-
-	if err := s.crewManager.Report(caller, reportType, summary); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	return marshalResult(map[string]any{
-		"queued": true,
-		"type":   reportType,
-	})
-}
-
-func (s *QuantMCPServer) handleCrewDispatch(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	prompt, err := requiredString(request, "prompt")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	caller := sessionFromCtx(ctx)
-	if caller == "" {
-		return mcp.NewToolResultError("crew_dispatch requires the calling session context (X-Quant-Session header) — the caller becomes the supervisor"), nil
-	}
-
-	args := request.GetArguments()
-	// A worker the supervisor did not configure follows the same session
-	// defaults the user set for hand-created sessions.
-	defaults := s.sessionOptions(ctx, args, sessiontype.Claude)
-	opts := appAdapter.CrewDispatchOptions{
-		SessionID:         stringArg(args, "sessionId"),
-		Name:              stringArg(args, "name"),
-		RepoID:            stringArg(args, "repoId"),
-		UseWorktree:       defaults.UseWorktree,
-		Model:             defaults.Model,
-		SkipPermissions:   defaults.SkipPermissions,
-		ExpectedByMinutes: intArg(args, "expectedByMinutes"),
-	}
-
-	// When the request may hit the create path (no explicit sessionId), file a
-	// newly created worker under a task so it never lands loose. Adopted workers
-	// (by sessionId or by existing name match) keep their own task — opts.TaskID
-	// is only consumed by resolveDispatchWorker's create branch.
-	if opts.SessionID == "" {
-		taskID, err := s.resolveDispatchTask(caller, opts, args)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		opts.TaskID = taskID
-	}
-
-	result, err := s.crewManager.Dispatch(caller, prompt, opts)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	return marshalResult(map[string]any{
-		"workerSessionId": result.WorkerSessionID,
-		"workerName":      result.WorkerName,
-		"created":         result.Created,
-		"started":         result.Started,
-		"promptDelivered": result.PromptDelivered,
-		"watchdogSet":     result.WatchdogSet,
-		"adoptedBy":       result.AdoptedBy,
-	})
-}
-
-// resolveDispatchTask picks the task a newly created crew worker is filed under:
-// an explicit taskId/taskTag on the dispatch wins; else the supervisor's own
-// task; else a find-or-create "crew" task in the repo. A repoless dispatch has
-// no task.
-func (s *QuantMCPServer) resolveDispatchTask(supervisorSessionID string, opts appAdapter.CrewDispatchOptions, args map[string]any) (string, error) {
-	if opts.RepoID == "" {
-		return "", nil
-	}
-	taskID := stringArg(args, "taskId")
-	taskTag := stringArg(args, "taskTag")
-	if taskID != "" || taskTag != "" {
-		return s.resolveSessionTask(opts.RepoID, taskID, taskTag, stringArg(args, "taskName"), opts.Name)
-	}
-	if supervisor, err := s.sessionManager.GetSession(supervisorSessionID); err == nil && supervisor != nil && supervisor.TaskID != "" {
-		return supervisor.TaskID, nil
-	}
-	return s.resolveSessionTask(opts.RepoID, "", "crew", "crew", "crew")
-}
-
-func (s *QuantMCPServer) handleCrewSetWatchdog(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	sessionID, err := requiredString(request, "sessionId")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	caller := sessionFromCtx(ctx)
-	if caller == "" {
-		return mcp.NewToolResultError("crew_set_watchdog requires the calling session context (X-Quant-Session header) — call it from within a quant session"), nil
-	}
-
-	minutes := intArg(request.GetArguments(), "expectedByMinutes")
-	if minutes <= 0 {
-		return mcp.NewToolResultError("expectedByMinutes must be a positive number of minutes"), nil
-	}
-
-	assignment, err := s.crewManager.GetSupervisor(sessionID)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if assignment == nil || assignment.SupervisorSessionID != caller {
-		return mcp.NewToolResultError(fmt.Sprintf("session %s is not in your crew — assign it first with assign_session or crew_dispatch", sessionID)), nil
-	}
-
-	expectedBy := time.Now().Add(time.Duration(minutes) * time.Minute)
-	if err := s.crewManager.SetWatchdog(sessionID, expectedBy); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-
-	return marshalResult(map[string]any{
-		"watchdogSet":     true,
-		"workerSessionId": sessionID,
-		"expectedBy":      expectedBy.Format(time.RFC3339),
-	})
 }
 
 // ---------------------------------------------------------------------------

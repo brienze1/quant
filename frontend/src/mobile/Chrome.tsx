@@ -99,20 +99,17 @@ const iconBtn = {
 export const MO_TABS: { key: MobileTab; label: string; icon: IconName }[] = [
   { key: "chat", label: "Chat", icon: "sparkles" },
   { key: "terminal", label: "Terminal", icon: "terminal" },
-  { key: "crew", label: "Crew", icon: "layout" },
   { key: "jobs", label: "Jobs", icon: "list" },
   { key: "more", label: "More", icon: "grid" },
 ];
 
-/** Bottom tab bar with the five destinations + optional crew badge. */
+/** Bottom tab bar with the four destinations. */
 export function MoTabBar({
   tab,
   onTab,
-  crewBadge,
 }: {
   tab: MobileTab;
   onTab: (key: MobileTab) => void;
-  crewBadge?: number;
 }) {
   return (
     <div
@@ -160,28 +157,6 @@ export function MoTabBar({
           >
             <span style={{ position: "relative" }}>
               <Icon name={tb.icon} size={22} stroke={on ? 2.2 : 2} />
-              {tb.key === "crew" && crewBadge ? (
-                <span
-                  style={{
-                    position: "absolute",
-                    top: -3,
-                    right: -6,
-                    minWidth: 15,
-                    height: 15,
-                    padding: "0 4px",
-                    borderRadius: 999,
-                    background: "var(--accent)",
-                    color: "var(--on-accent)",
-                    fontSize: 9,
-                    fontWeight: 700,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  {crewBadge}
-                </span>
-              ) : null}
             </span>
             <span style={{ fontSize: 10, fontWeight: on ? 700 : 500, letterSpacing: "-0.01em" }}>{tb.label}</span>
           </button>

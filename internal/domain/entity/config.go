@@ -202,10 +202,6 @@ type Config struct {
 	// accompanies the toast. It is independent of Notifications, so the toast
 	// can stay on while the OS stays quiet.
 	SystemNotifications bool `json:"systemNotifications"`
-	// Crew enables crew orchestration: sessions recruiting, dispatching to and
-	// reporting to other sessions. Off means a session cannot spawn or drive
-	// another session on its own.
-	Crew bool `json:"crew"`
 	// SessionMessaging lets a session send input to another session through the
 	// quant MCP (send_message). Off means sessions cannot type into each other.
 	SessionMessaging bool       `json:"sessionMessaging"`
@@ -280,7 +276,6 @@ func NewDefaultConfig() Config {
 		StartOnLogin:        false,
 		Notifications:       true,
 		SystemNotifications: true,
-		Crew:                true,
 		SessionMessaging:    true,
 		AutoUpdate:          true,
 		Shortcuts:           []Shortcut{},

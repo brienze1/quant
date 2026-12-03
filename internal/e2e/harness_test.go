@@ -70,7 +70,6 @@ func newHarness(t *testing.T) *harness {
 		injector.JobGroupManager(),
 		injector.MindmapManager(),
 		injector.FileManager(),
-		injector.CrewManager(),
 		injector.TaskManager(),
 		injector.SessionPersistence(),
 		injector.ConfigPersistence(),

@@ -249,7 +249,6 @@ export interface Config {
   startOnLogin: boolean;
   notifications: boolean;
   systemNotifications: boolean;
-  crew: boolean;
   sessionMessaging: boolean;
   autoUpdate: boolean;
   shortcuts: Shortcut[];
@@ -471,8 +470,8 @@ export interface Workspace {
   name: string;
   claudeConfigPath?: string;
   mcpConfigPath?: string;
-  /** shell command used to launch crew worker sessions in this workspace */
-  crewCliCommand?: string;
+  /** shell command used to launch sessions that agents create in this workspace */
+  agentCliCommand?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -505,7 +504,7 @@ export interface CreateWorkspaceRequest {
   name: string;
   claudeConfigPath?: string;
   mcpConfigPath?: string;
-  crewCliCommand?: string;
+  agentCliCommand?: string;
 }
 
 export interface UpdateWorkspaceRequest {
@@ -513,7 +512,7 @@ export interface UpdateWorkspaceRequest {
   name: string;
   claudeConfigPath?: string;
   mcpConfigPath?: string;
-  crewCliCommand?: string;
+  agentCliCommand?: string;
 }
 
 export interface PathValidationResult {
@@ -567,32 +566,6 @@ export interface FileBase64Result {
   mime: string;
   size: number;
   tooLarge: boolean;
-}
-
-// --- Crew ---
-
-// Report kinds a crew envelope can carry. `nudge` is synthesized by the Go
-// watchdog; the other four come from workers via report_to_supervisor.
-export type CrewEnvelopeType = "done" | "progress" | "question" | "blocked" | "nudge";
-
-// CrewAssignment mirrors the Go dto.CrewAssignmentResponse (crewController).
-export interface CrewAssignment {
-  workerSessionId: string;
-  supervisorSessionId: string;
-  createdAt: string;
-}
-
-// CrewEnvelope mirrors the Go dto.CrewEnvelopeResponse (crewController).
-// deliveredAt is "" while the envelope is still queued.
-export interface CrewEnvelope {
-  id: string;
-  fromSessionId: string;
-  toSessionId: string;
-  type: CrewEnvelopeType;
-  summary: string;
-  status: "queued" | "delivered";
-  createdAt: string;
-  deliveredAt: string;
 }
 
 // --- Changelog ---

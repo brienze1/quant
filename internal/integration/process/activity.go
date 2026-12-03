@@ -21,7 +21,7 @@ const activityTailCap = 4 * 1024
 
 // activityTracker records per-spawn PTY activity for idle detection. It lives
 // on claudeProcess, so a respawn starts with a fresh tracker for free. The read
-// loop writes and the crew drainer queries concurrently — hence the mutex.
+// loop writes and other goroutines query concurrently — hence the mutex.
 type activityTracker struct {
 	mu              sync.Mutex
 	lastOutputAt    time.Time

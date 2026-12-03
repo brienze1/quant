@@ -67,7 +67,7 @@ func NewSessionManagerService(
 // branch to pull from.
 //
 // Session options win over config defaults, with two exceptions:
-//   - a nil AutoPull means "not specified" (MCP/crew callers), so the config
+//   - a nil AutoPull means "not specified" (MCP callers), so the config
 //     default decides;
 //   - a per-repo branch override beats the config-wide default branch, since a
 //     session that merely carried that default forward never asked for it.
@@ -107,7 +107,7 @@ func (s *sessionManagerService) resolvePull(repo *entity.Repo, opts entity.Sessi
 
 // branchNamePattern returns the pattern a worktree branch is named after: the
 // caller's when it set one, otherwise the configured default. Callers that do
-// not fill the option (the MCP and crew paths) would otherwise ask git for an
+// not fill the option (the MCP path) would otherwise ask git for an
 // empty branch name, which fails the worktree outright.
 func (s *sessionManagerService) branchNamePattern(opts entity.SessionOptions) string {
 	if pattern := strings.TrimSpace(opts.BranchNamePattern); pattern != "" {
@@ -937,7 +937,7 @@ func (s *sessionManagerService) cliTitleFor(session entity.Session) string {
 // the first prompt and the two never agree.
 //
 // It waits for the CLI to render and go quiet before typing, the same readiness
-// gate crew dispatch uses, then submits /rename. Best-effort throughout: a
+// gate other injected input uses, then submits /rename. Best-effort throughout: a
 // session that never becomes ready simply keeps the CLI's own title.
 func (s *sessionManagerService) syncCliTitle(session entity.Session) {
 	if session.SessionType == sessiontype.Terminal || s.sessionActivity == nil {

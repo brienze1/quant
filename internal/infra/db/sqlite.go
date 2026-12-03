@@ -215,7 +215,7 @@ func runMigrations(db *sql.DB) error {
 	CREATE TABLE IF NOT EXISTS workspaces (
 		id TEXT PRIMARY KEY,
 		name TEXT NOT NULL,
-		crew_cli_command TEXT NOT NULL DEFAULT '',
+		agent_cli_command TEXT NOT NULL DEFAULT '',
 		created_at TEXT NOT NULL,
 		updated_at TEXT NOT NULL
 	);`
@@ -294,72 +294,11 @@ func runMigrations(db *sql.DB) error {
 		fmt.Printf("warning: mindmap_nodes color migration failed: %v\n", err)
 	}
 
-	crewAssignmentsTable := `
-	CREATE TABLE IF NOT EXISTS crew_assignments (
-		worker_session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-		supervisor_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-		created_at TEXT NOT NULL
-	);`
-
-	_, err = db.Exec(crewAssignmentsTable)
-	if err != nil {
-		return fmt.Errorf("failed to create crew_assignments table: %w", err)
-	}
-
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_crew_assignments_supervisor ON crew_assignments(supervisor_session_id);`)
-	if err != nil {
-		return fmt.Errorf("failed to create crew_assignments supervisor index: %w", err)
-	}
-
-	// from_session_id deliberately has NO foreign key: a worker's reports must
-	// survive the worker session being deleted.
-	crewEnvelopesTable := `
-	CREATE TABLE IF NOT EXISTS crew_envelopes (
-		id TEXT PRIMARY KEY,
-		from_session_id TEXT NOT NULL,
-		to_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-		type TEXT NOT NULL,
-		summary TEXT NOT NULL DEFAULT '',
-		status TEXT NOT NULL DEFAULT 'queued',
-		created_at TEXT NOT NULL,
-		delivered_at TEXT
-	);`
-
-	_, err = db.Exec(crewEnvelopesTable)
-	if err != nil {
-		return fmt.Errorf("failed to create crew_envelopes table: %w", err)
-	}
-
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_crew_envelopes_to_status ON crew_envelopes(to_session_id, status);`)
-	if err != nil {
-		return fmt.Errorf("failed to create crew_envelopes recipient index: %w", err)
-	}
-
-	crewWatchdogsTable := `
-	CREATE TABLE IF NOT EXISTS crew_watchdogs (
-		id TEXT PRIMARY KEY,
-		worker_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-		supervisor_session_id TEXT NOT NULL,
-		expected_by TEXT NOT NULL,
-		fired INTEGER NOT NULL DEFAULT 0,
-		created_at TEXT NOT NULL
-	);`
-
-	_, err = db.Exec(crewWatchdogsTable)
-	if err != nil {
-		return fmt.Errorf("failed to create crew_watchdogs table: %w", err)
-	}
-
-	crewDeliveryLocksTable := `
-	CREATE TABLE IF NOT EXISTS crew_delivery_locks (
-		supervisor_session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-		locked INTEGER NOT NULL DEFAULT 0,
-		updated_at TEXT NOT NULL
-	);`
-
-	_, err = db.Exec(crewDeliveryLocksTable)
-	if err != nil {
-		return fmt.Errorf("failed to create crew_delivery_locks table: %w", err)
+	// Crew orchestration was removed: drop its tables from existing databases.
+	for _, table := range []string{"crew_delivery_locks", "crew_watchdogs", "crew_envelopes", "crew_assignments"} {
+		if _, err := db.Exec(`DROP TABLE IF EXISTS ` + table); err != nil {
+			fmt.Printf("warning: dropping %s failed: %v\n", table, err)
+		}
 	}
 
 	// Ensure the "Default" workspace always exists.
@@ -397,7 +336,7 @@ func runMigrations(db *sql.DB) error {
 		`ALTER TABLE repos ADD COLUMN workspace_id TEXT DEFAULT 'default'`,
 		`ALTER TABLE workspaces ADD COLUMN claude_config_path TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE workspaces ADD COLUMN mcp_config_path TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE workspaces ADD COLUMN crew_cli_command TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE workspaces ADD COLUMN agent_cli_command TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE sessions ADD COLUMN cli_command TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE sessions ADD COLUMN messaging_mode TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE sessions ADD COLUMN messaging_peers TEXT NOT NULL DEFAULT ''`,
@@ -423,7 +362,31 @@ func runMigrations(db *sql.DB) error {
 		_, _ = db.Exec(stmt)
 	}
 
+	if err := migrateWorkspaceAgentCliCommand(db); err != nil {
+		fmt.Printf("warning: workspaces agent_cli_command migration failed: %v\n", err)
+	}
+
 	return nil
+}
+
+// migrateWorkspaceAgentCliCommand carries the workspace CLI command for
+// agent-created sessions over from its old crew-era column name
+// (crew_cli_command) to agent_cli_command, then drops the old column. A no-op
+// once the old column is gone. Runs after alterStatements, which guarantees
+// agent_cli_command exists.
+func migrateWorkspaceAgentCliCommand(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('workspaces') WHERE name = 'crew_cli_command'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil
+	}
+	if _, err := db.Exec(`UPDATE workspaces SET agent_cli_command = crew_cli_command WHERE agent_cli_command = '' AND crew_cli_command != ''`); err != nil {
+		return err
+	}
+	_, err := db.Exec(`ALTER TABLE workspaces DROP COLUMN crew_cli_command`)
+	return err
 }
 
 // migrateMindmapNodesBoard upgrades a pre-board mindmap_nodes table to include
