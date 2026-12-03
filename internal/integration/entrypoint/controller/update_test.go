@@ -1,6 +1,13 @@
 package controller
 
-import "testing"
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+)
 
 func TestCompareVersions(t *testing.T) {
 	cases := []struct {
@@ -36,4 +43,33 @@ func TestMacAppBundle(t *testing.T) {
 			t.Errorf("macAppBundle(%q) = %q, want %q", c.exe, got, c.want)
 		}
 	}
+}
+
+func TestRelaunchWaitsForTheOldInstanceToExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix helper")
+	}
+	old := exec.Command("/bin/sleep", "0.8")
+	if err := old.Start(); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "relaunched")
+	if err := relaunchAfterExit(old.Process.Pid, []string{"/usr/bin/touch", marker}); err != nil {
+		t.Fatalf("relaunchAfterExit: %v", err)
+	}
+
+	time.Sleep(400 * time.Millisecond)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the new instance started while the old one was still running")
+	}
+	_ = old.Wait() // reap, as the real parent's exit would
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(marker); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("the new instance never started after the old one exited")
 }

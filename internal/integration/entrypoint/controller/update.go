@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -142,45 +144,82 @@ func refreshStableAppAfterUpgrade() {
 	}
 }
 
-// Restart relaunches the app so the upgraded binary takes effect, then quits the
-// current instance.
+// Restart relaunches the app so the upgraded binary takes effect.
+//
+// The new instance must not start until this one is gone. Started side by
+// side (the old `open -n` + quit-after-500ms) the user got two windows when
+// shutdown was slow, and the old instance's shutdown removed the MCP config
+// the new one had just written. Instead a detached helper waits for this
+// process to exit and only then opens the app; this instance quits, and is
+// forced out if its shutdown hangs.
 func (c *updateController) Restart() error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
 
-	// On macOS the binary lives inside a .app bundle; re-open the bundle via
-	// LaunchServices so a fresh instance starts cleanly. A Homebrew install
-	// reopens its stable copy, never the versioned keg it may be running
-	// from, which the upgrade just deleted. Otherwise exec the binary directly.
-	bundle := macAppBundle(exe)
-	if prefix, ok := homebrewPrefixFor(exe); ok {
-		if dst, err := SyncStableApp(prefix); err == nil {
-			bundle = dst
-		} else if keg, err := currentKegApp(prefix); err == nil {
-			bundle = keg
+	// A Homebrew install reopens its stable copy (refreshed from the new keg
+	// here), never the versioned keg it may be running from — the upgrade
+	// just deleted that.
+	target := []string{exe}
+	if bundle := macAppBundle(exe); bundle != "" {
+		if prefix, ok := homebrewPrefixFor(exe); ok {
+			if dst, err := SyncStableApp(prefix); err == nil {
+				bundle = dst
+			} else if keg, err := currentKegApp(prefix); err == nil {
+				bundle = keg
+			}
 		}
-	}
-	if bundle != "" {
-		if err := exec.Command("open", "-n", bundle).Start(); err != nil {
-			return err
-		}
-	} else {
-		cmd := exec.Command(exe)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Start(); err != nil {
-			return err
-		}
+		target = []string{"/usr/bin/open", bundle}
 	}
 
-	// Give the relaunch a moment to spawn before tearing this instance down.
+	if err := relaunchAfterExit(os.Getpid(), target); err != nil {
+		return err
+	}
+
 	go func() {
-		time.Sleep(500 * time.Millisecond)
+		// Let the frontend's RPC reply go out before shutting down.
+		time.Sleep(200 * time.Millisecond)
 		wailsRuntime.Quit(c.ctx)
 	}()
+	go func() {
+		// Shutdown (stopping sessions, jobs, the MCP server) must not be able
+		// to keep the old instance alive: the helper is waiting on it.
+		time.Sleep(restartShutdownGrace)
+		os.Exit(0)
+	}()
 	return nil
+}
+
+// restartShutdownGrace bounds how long a restart waits for a clean shutdown.
+const restartShutdownGrace = 8 * time.Second
+
+// relaunchWaitLimit bounds how long the helper waits for the old process;
+// past it the app is opened anyway, so a wedged instance never means no
+// instance.
+const relaunchWaitLimit = 30 * time.Second
+
+// relaunchAfterExit starts a detached helper that waits for pid to exit and
+// then runs target. The helper lives in its own session, so it survives this
+// process and anything that tears down its process group.
+func relaunchAfterExit(pid int, target []string) error {
+	if runtime.GOOS == "windows" {
+		return exec.Command(target[0], target[1:]...).Start()
+	}
+	const script = `pid=$1; limit=$2; shift 2
+i=0
+while /bin/kill -0 "$pid" 2>/dev/null && [ "$i" -lt "$limit" ]; do
+  /bin/sleep 0.2; i=$((i+1))
+done
+exec "$@"`
+	ticks := int(relaunchWaitLimit / (200 * time.Millisecond))
+	args := append([]string{"-c", script, "quant-relaunch", strconv.Itoa(pid), strconv.Itoa(ticks)}, target...)
+	cmd := exec.Command("/bin/sh", args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
 }
 
 // macAppBundle returns the path to the enclosing .app bundle for a macOS
