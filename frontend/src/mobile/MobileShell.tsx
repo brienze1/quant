@@ -12,7 +12,7 @@ import { MoSessionDrawer } from "./SessionDrawer";
 import { MoMoreSheet, type MorePanel } from "./MoreSheet";
 import { VoiceMini, VoiceSheet } from "./Voice";
 import type { VoiceState } from "./VoiceOrb";
-import { MoChat, MoTerminal, MoCrew, MoEmpty } from "./scripted";
+import { MoChat, MoTerminal, MoEmpty } from "./scripted";
 
 const ACCENT_HEX: Record<Accent, string> = {
   emerald: "#2ed3a0",
@@ -22,7 +22,7 @@ const ACCENT_HEX: Record<Accent, string> = {
 
 /**
  * MobileShell — the touch-native shell that mounts below 900px. It hosts a top
- * bar, a five-tab bottom bar (Chat / Terminal / Crew / Jobs / More), a sessions
+ * bar, a four-tab bottom bar (Chat / Terminal / Jobs / More), a sessions
  * drawer, panel sheets (Files / Mindmap / Agents), and the voice mini-player +
  * full-screen orb.
  *
@@ -68,17 +68,14 @@ export function MobileShell({ app }: { app: MobileAppBag }) {
   const titleFor =
     tab === "terminal"
       ? activeName || "terminal"
-      : tab === "crew"
-        ? "crew"
-        : tab === "jobs"
-          ? "jobs"
-          : activeName || "quant";
+      : tab === "jobs"
+        ? "jobs"
+        : activeName || "quant";
 
   // tab body (real injected view, else scripted fallback)
   let body: ReactNode;
   if (tab === "chat") body = app.renderChat ? app.renderChat() : <MoChat />;
   else if (tab === "terminal") body = app.renderTerminal ? app.renderTerminal() : <MoTerminal />;
-  else if (tab === "crew") body = app.renderCrew ? app.renderCrew() : <MoCrew />;
   else if (tab === "jobs")
     body = app.renderJobs ? (
       app.renderJobs()
@@ -137,7 +134,6 @@ export function MobileShell({ app }: { app: MobileAppBag }) {
             setTab(k);
           }
         }}
-        crewBadge={app.crewBadge ?? 0}
       />
 
       {/* overlays */}

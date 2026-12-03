@@ -202,7 +202,7 @@ func (m *processManager) resolvePersona() string {
 // It checks overrides against the original repo path first (so worktree sessions still match),
 // then falls back to checking the working directory, then the configured default.
 // A non-empty sessionCommand wins outright: it is the command the session was
-// created with (a crew worker records its workspace's crew CLI command there),
+// created with (an agent-created session records its workspace's agent CLI command there),
 // and it must survive restarts and path-override changes.
 func (m *processManager) getClaudeBinary(directory string, repoPath string, sessionCommand string) string {
 	if sessionCommand != "" {

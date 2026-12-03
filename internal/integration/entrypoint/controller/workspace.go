@@ -39,7 +39,7 @@ func (c *workspaceController) CreateWorkspace(request dto.CreateWorkspaceRequest
 		Name:             request.Name,
 		ClaudeConfigPath: request.ClaudeConfigPath,
 		McpConfigPath:    request.McpConfigPath,
-		CrewCliCommand:   request.CrewCliCommand,
+		AgentCliCommand:  request.AgentCliCommand,
 	}
 
 	created, err := c.workspaceManager.CreateWorkspace(workspace)
@@ -57,7 +57,7 @@ func (c *workspaceController) UpdateWorkspace(request dto.UpdateWorkspaceRequest
 		Name:             request.Name,
 		ClaudeConfigPath: request.ClaudeConfigPath,
 		McpConfigPath:    request.McpConfigPath,
-		CrewCliCommand:   request.CrewCliCommand,
+		AgentCliCommand:  request.AgentCliCommand,
 	}
 
 	updated, err := c.workspaceManager.UpdateWorkspace(workspace)

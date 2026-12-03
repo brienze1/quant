@@ -148,7 +148,7 @@ func TestCreateSessionInheritsCallerWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
-	other.CrewCliCommand = "claude-da"
+	other.AgentCliCommand = "claude-da"
 	if _, err := h.injector.WorkspaceManager().UpdateWorkspace(*other); err != nil {
 		t.Fatalf("UpdateWorkspace: %v", err)
 	}

@@ -6,7 +6,7 @@ package entity
 type SessionOptions struct {
 	UseWorktree     bool
 	SkipPermissions bool
-	// AutoPull is nil when the caller did not specify it (MCP / crew), in which
+	// AutoPull is nil when the caller did not specify it (MCP), in which
 	// case the config default applies.
 	AutoPull          *bool
 	PullBranch        string

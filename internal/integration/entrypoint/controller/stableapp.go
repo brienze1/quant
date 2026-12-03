@@ -42,7 +42,7 @@ const (
 	// file inside the bundle so the bundle's contents — and its code
 	// signature seal — stay exactly as Homebrew built them.
 	stableMarkerAttr = "com.quant.homebrew-keg"
-	kegSegment   = "/Cellar/quant/"
+	kegSegment       = "/Cellar/quant/"
 )
 
 // stableAppDirs are the folders the stable copy may live in, in order of

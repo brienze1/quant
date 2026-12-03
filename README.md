@@ -61,9 +61,6 @@ Quant is built with **Go + [Wails v2](https://wails.io/)** (React/TypeScript fro
 - **Jobs** — a DAG canvas of scheduled/triggered jobs (Claude session or bash script) wired by success/failure edges, with typed input/output contracts, triage prompts for **human‑in‑the‑loop** waiting states, run history, tokens/duration, and pipeline executions.
 - **Agents** — reusable personas (role, goal, model, color) with MCP‑server access, environment variables, boundary rules and enabled skills — visualized in a playful pixel‑art “office.”
 
-### Crew orchestration
-- **Supervisor / worker crews** — dispatch long‑running work to worker sessions that report back to a supervisor automatically, with watchdogs and an auto‑injected inbox.
-
 ### Cross‑cutting
 - **Remote / browser access** — reach the full app from any browser via a Cloudflare quick tunnel + passcode, with cross‑client state sync.
 - **Command palette** (`Cmd+K`), **theme quick‑picker** (`Cmd+Shift+T`), fully **rebindable keybindings**, and deep theming (CSS‑variable system, dark/light/high‑contrast, **import any VS Code theme**).

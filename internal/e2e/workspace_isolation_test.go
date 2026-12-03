@@ -88,7 +88,6 @@ func TestSessionsAreLockedToTheirWorkspace(t *testing.T) {
 		{"get_session_output", map[string]any{"id": foreign.ID}},
 		{"link_session", map[string]any{"sessionId": foreign.ID}},
 		{"stop_session", map[string]any{"id": foreign.ID}},
-		{"assign_session", map[string]any{"sessionId": foreign.ID}},
 	} {
 		errText := client.callRaw(tc.tool, tc.args, true)
 		if !strings.Contains(errText, "another workspace") {
