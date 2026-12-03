@@ -1,10 +1,13 @@
 package controller
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -73,6 +76,7 @@ func TestSyncBundleInstallsThenFollowsEachUpgrade(t *testing.T) {
 	}
 
 	// Upgrade: brew deletes the old keg; the stable copy moves to the new one.
+	folderBefore, _ := os.Stat(dst)
 	if err := os.RemoveAll(v1); err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +85,15 @@ func TestSyncBundleInstallsThenFollowsEachUpgrade(t *testing.T) {
 	}
 	if readBinary(t, dst) != "v2" || readMarker(dst) != v2 {
 		t.Fatalf("stable copy should now be v2")
+	}
+	// The Dock pins the Quant.app folder by its file id: an upgrade must keep
+	// the folder and only replace what is inside it.
+	folderAfter, _ := os.Stat(dst)
+	if !os.SameFile(folderBefore, folderAfter) {
+		t.Error("the upgrade replaced the Quant.app folder; the pinned Dock tile would detach")
+	}
+	if a, b := listTree(t, v2), listTree(t, dst); a != b {
+		t.Fatalf("after the upgrade the copy must hold exactly the new keg's files:\nkeg: %s\ncopy: %s", a, b)
 	}
 	leftovers, _ := filepath.Glob(filepath.Join(root, "Applications", ".*"))
 	if len(leftovers) != 0 {
@@ -189,4 +202,48 @@ func listTree(t *testing.T, root string) string {
 		return nil
 	})
 	return strings.Join(out, ",")
+}
+
+// TestBookmarkIsStaleComparesTheFolderID covers the Dock tile whose bookmark
+// names a Quant.app folder an older quant replaced.
+func TestBookmarkIsStaleComparesTheFolderID(t *testing.T) {
+	requireDarwin(t)
+	root := t.TempDir()
+	app := filepath.Join(root, "Quant.app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(app)
+	ino := info.Sys().(*syscall.Stat_t).Ino
+
+	plist := func(id uint64) string {
+		book := make([]byte, 24)
+		copy(book, "book")
+		binary.LittleEndian.PutUint64(book[12:], id)
+		return `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>persistent-apps</key><array><dict><key>tile-data</key><dict>
+<key>book</key><data>` + base64.StdEncoding.EncodeToString(book) + `</data>
+<key>file-data</key><dict><key>_CFURLString</key><string>` + fileURL(app) + `</string></dict>
+</dict></dict></array></dict></plist>`
+	}
+	path := filepath.Join(root, "dock.plist")
+
+	_ = os.WriteFile(path, []byte(plist(ino)), 0o644)
+	if bookmarkIsStale(path, 0, app) {
+		t.Error("a bookmark carrying the current folder id is not stale")
+	}
+	if n, _ := repointDockTiles(path, app); n != 0 {
+		t.Errorf("a current tile must be left alone, changed %d", n)
+	}
+
+	_ = os.WriteFile(path, []byte(plist(ino+12345)), 0o644)
+	if !bookmarkIsStale(path, 0, app) {
+		t.Error("a bookmark for a replaced folder is stale")
+	}
+	if n, _ := repointDockTiles(path, app); n != 1 {
+		t.Errorf("the stale tile should be repaired, changed %d", n)
+	}
+	if bookmarkIsStale(path, 0, app) {
+		t.Error("after the repair the tile has no bookmark left to be stale")
+	}
 }

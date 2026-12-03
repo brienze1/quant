@@ -1,6 +1,9 @@
 package controller
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"net/url"
 	"os"
@@ -9,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -129,22 +133,73 @@ func syncBundle(src, dst string) error {
 			return fmt.Errorf("copy %s: %v: %s / %s", src, err2, strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
 		}
 	}
-	if err := writeMarker(tmp, src); err != nil {
-		_ = os.RemoveAll(tmp)
-		return err
+	defer os.RemoveAll(tmp)
+
+	if _, err := os.Stat(dst); err != nil {
+		// First install: the whole bundle moves into place.
+		if err := os.Rename(tmp, dst); err != nil {
+			return err
+		}
+		return writeMarker(dst, src)
 	}
 
-	if _, err := os.Stat(dst); err == nil {
-		if err := os.Rename(dst, old); err != nil {
-			_ = os.RemoveAll(tmp)
+	// Upgrade: keep the Quant.app folder itself and swap what is inside it.
+	// The Dock tracks a pinned app by the folder's file id, not its path, so
+	// replacing the folder (even at the same path) detaches the pinned tile
+	// and the running app shows up as a second icon.
+	if err := swapBundleContents(tmp, dst, old); err != nil {
+		return err
+	}
+	if err := writeMarker(dst, src); err != nil {
+		return err
+	}
+	// The bundle's Info.plist changed under an unchanged folder: tell Launch
+	// Services so Finder and the Dock see the new version.
+	_ = exec.Command(lsregister, "-f", dst).Run()
+	return nil
+}
+
+const lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+// swapBundleContents replaces every top-level entry of dst (normally just
+// Contents) with the matching entry of fresh. The replaced entries are parked
+// in old, so a failure part way puts them back.
+func swapBundleContents(fresh, dst, old string) error {
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		return err
+	}
+	defer os.RemoveAll(old)
+
+	current, err := os.ReadDir(dst)
+	if err != nil {
+		return err
+	}
+	var parked []string
+	restore := func() {
+		for _, name := range parked {
+			_ = os.RemoveAll(filepath.Join(dst, name))
+			_ = os.Rename(filepath.Join(old, name), filepath.Join(dst, name))
+		}
+	}
+	for _, e := range current {
+		if err := os.Rename(filepath.Join(dst, e.Name()), filepath.Join(old, e.Name())); err != nil {
+			restore()
+			return err
+		}
+		parked = append(parked, e.Name())
+	}
+
+	incoming, err := os.ReadDir(fresh)
+	if err != nil {
+		restore()
+		return err
+	}
+	for _, e := range incoming {
+		if err := os.Rename(filepath.Join(fresh, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+			restore()
 			return err
 		}
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Rename(old, dst) // put the previous copy back
-		return err
-	}
-	_ = os.RemoveAll(old)
 	return nil
 }
 
@@ -243,6 +298,32 @@ func MaintainStableApp() {
 	}
 }
 
+// bookmarkIsStale reports whether the bookmark of Dock tile i is for a folder
+// other than the current one at app. Bookmarks carry the target's file id as
+// a little-endian 64-bit number; it not being there means the bookmark
+// predates the folder. A tile with no bookmark is not stale.
+func bookmarkIsStale(plistPath string, i int, app string) bool {
+	info, err := os.Stat(app)
+	if err != nil {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	out, err := exec.Command("/usr/bin/plutil", "-extract", fmt.Sprintf("persistent-apps.%d.tile-data.book", i), "raw", "-o", "-", plistPath).Output()
+	if err != nil {
+		return false
+	}
+	book, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(out)))
+	if err != nil || len(book) == 0 {
+		return false
+	}
+	id := make([]byte, 8)
+	binary.LittleEndian.PutUint64(id, uint64(st.Ino))
+	return !bytes.Contains(book, id)
+}
+
 // fileURL renders a bundle path the way the Dock stores it.
 func fileURL(path string) string {
 	return (&url.URL{Scheme: "file", Path: strings.TrimSuffix(path, "/") + "/"}).String()
@@ -266,6 +347,17 @@ func repointDockTiles(plistPath, stableApp string) (int, error) {
 				break // past the last tile
 			}
 			continue // a tile without a URL (spacer)
+		}
+		if u == fileURL(stableApp) {
+			// Already the stable path, but the bookmark may still name a
+			// folder an older quant replaced: the Dock then treats the
+			// running app as a stranger and shows it twice. Drop it so the
+			// Dock re-resolves the path.
+			if bookmarkIsStale(plistPath, i, stableApp) {
+				_, _ = pb("Delete " + key + ":book")
+				changed++
+			}
+			continue
 		}
 		if !strings.Contains(u, kegSegment) || !strings.HasSuffix(strings.TrimSuffix(u, "/"), ".app") {
 			continue
