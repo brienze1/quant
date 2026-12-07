@@ -3,6 +3,7 @@ package infra
 
 import (
 	"context"
+	"database/sql"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -227,6 +228,9 @@ func Run(assets embed.FS, changelogData []byte) error {
 	// Mark any "running" job runs as "failed" since they were interrupted by app restart.
 	_, _ = database.Exec(`UPDATE job_runs SET status = 'failed', error_message = 'interrupted by app restart' WHERE status = 'running'`)
 
+	// Session output logs outlive their sessions; drop the orphans.
+	go pruneOrphanSessionLogs(database)
+
 	// Load config early to check auto-update preference.
 	configPersistence := persistence.NewConfigPersistence()
 	cfg, _ := configPersistence.LoadConfig()
@@ -410,4 +414,33 @@ func Run(assets embed.FS, changelogData []byte) error {
 	}
 
 	return nil
+}
+
+// pruneOrphanSessionLogs deletes ~/.quant/sessions/<id>.log files whose session
+// no longer exists. Nothing is deleted unless the session list was read.
+func pruneOrphanSessionLogs(database *sql.DB) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	rows, err := database.Query(`SELECT id FROM sessions`)
+	if err != nil {
+		return
+	}
+	known := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			known[id] = true
+		}
+	}
+	if rows.Close() != nil || rows.Err() != nil || len(known) == 0 {
+		return
+	}
+	logs, _ := filepath.Glob(filepath.Join(home, ".quant", "sessions", "*.log"))
+	for _, f := range logs {
+		if !known[strings.TrimSuffix(filepath.Base(f), ".log")] {
+			_ = os.Remove(f)
+		}
+	}
 }
