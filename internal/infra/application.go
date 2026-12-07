@@ -228,6 +228,9 @@ func Run(assets embed.FS, changelogData []byte) error {
 	// Mark any "running" job runs as "failed" since they were interrupted by app restart.
 	_, _ = database.Exec(`UPDATE job_runs SET status = 'failed', error_message = 'interrupted by app restart' WHERE status = 'running'`)
 
+	// The Quanti assistant is gone; drop its hidden session rows.
+	_, _ = database.Exec(`DELETE FROM sessions WHERE name = '__quanti__' AND (repo_id IS NULL OR repo_id = '')`)
+
 	// Session output logs outlive their sessions; drop the orphans.
 	go pruneOrphanSessionLogs(database)
 

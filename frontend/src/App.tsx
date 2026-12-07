@@ -57,7 +57,6 @@ import { JobsView } from "./components/JobsView";
 import { CreateJobModal } from "./components/CreateJobModal";
 import AgentsView from "./components/AgentsView";
 import { CreateAgentModal } from "./components/CreateAgentModal";
-import { QuantAssistant } from "./components/QuantAssistant";
 import { ChangelogModal } from "./components/ChangelogModal";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { ThemeQuickPicker } from "./components/ThemeQuickPicker";
@@ -102,7 +101,7 @@ type ModalState =
 type View = "dashboard" | "settings" | "diff" | "jobs" | "agents";
 
 // Pill-style pane toggle used in the in-panel ActionBar (Files / Terminal /
-// Mindmap / Voice / Assistant). Mirrors the design handoff's PaneToggle.
+// Mindmap / Voice). Mirrors the design handoff's PaneToggle.
 function PaneToggle({
   icon,
   label,
@@ -351,9 +350,6 @@ function App() {
   );
   const [workspaceDropdownOpen, setWorkspaceDropdownOpen] = useState(false);
   const [sidebarHidden, setSidebarHidden] = useState(false);
-  const [quantiConvID, setQuantiConvID] = useState<string>("");
-  const [quantiModel, setQuantiModel] = useState<string>("claude-sonnet-4-6");
-  const [assistantOpen, setAssistantOpen] = useState(false);
   const [jobGroups, setJobGroups] = useState<JobGroup[]>([]);
   const [appVersion, setAppVersion] = useState<string>("");
   const [changelogEntries, setChangelogEntries] = useState<ChangelogEntry[]>([]);
@@ -754,16 +750,6 @@ function App() {
     // Load app version and changelog
     api.getVersion().then(setAppVersion).catch(() => setAppVersion(""));
     api.getChangelog().then((cl) => setChangelogEntries(cl.entries ?? [])).catch(() => {});
-    // Set up Quanti directory (writes CLAUDE.md, memory files, runs background consolidation)
-    // convID starts empty — first message creates a new Claude conversation,
-    // then the quanti:session event gives us the real conversation ID for --resume
-    api.getConfig()
-      .then((cfg) => {
-        const model = cfg.assistantModel || "claude-sonnet-4-6";
-        setQuantiModel(model);
-        return api.startAssistantSession(model);
-      })
-      .catch((err) => console.error("failed to start quanti:", err));
     api.getConfig().then(setDockTermConfig).catch(() => {});
   }, [loadAll]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1388,8 +1374,6 @@ function App() {
             if (!cfg.notifications) return;
 
             const session = findSession(id, sessionsByRepo, sessionsByTask);
-            // Skip notifications for the assistant session
-            if (session?.name === "__quanti__") return;
             const name = session?.name ?? id;
 
             // In-app toast notification
@@ -2184,7 +2168,7 @@ function App() {
   // Filter out embedded terminal sessions and filter by active workspace
   const embeddedIds = new Set(Object.values(embeddedTerminalMap));
   const filterSessions = (sessions: Session[]) =>
-    sessions.filter(s => !embeddedIds.has(s.id) && s.workspaceId === activeWorkspaceId && s.name !== "__quanti__");
+    sessions.filter(s => !embeddedIds.has(s.id) && s.workspaceId === activeWorkspaceId);
 
   const filteredSessionsByRepo: Record<string, Session[]> = {};
   for (const [repoId, sessions] of Object.entries(sessionsByRepo)) {
@@ -2281,22 +2265,6 @@ function App() {
     : "";
 
   const currentView: View = view;
-
-  const renderQuantiOverlay = () => (
-    <div style={{
-      position: "fixed",
-      bottom: 24,
-      right: 60,
-      zIndex: 100,
-      display: assistantOpen ? "block" : "none",
-    }}>
-      <QuantAssistant
-        convID={quantiConvID}
-        model={quantiModel}
-        onMinimize={() => setAssistantOpen(false)}
-      />
-    </div>
-  );
 
   const renderWorkspaceSwitcher = () => {
     const activeWorkspaceName = workspaces.find((w) => w.id === activeWorkspaceId)?.name ?? "Default";
@@ -2830,12 +2798,6 @@ function App() {
 
         <span style={{ ...noDrag, display: "inline-flex", alignItems: "center", gap: 12 }}>
           <IconButton
-            name="message"
-            label="Quant Assistant"
-            active={assistantOpen}
-            onClick={() => setAssistantOpen((v) => !v)}
-          />
-          <IconButton
             name="settings"
             label="Settings  ⌘,"
             active={view === "settings"}
@@ -2847,8 +2809,7 @@ function App() {
   };
 
   // Pane-toggle pills (Files / Terminal / Mindmap / Voice) rendered inside the
-  // active SessionPanel's header (passed via the paneToggles prop). Assistant
-  // lives in the title bar, so it's intentionally not here.
+  // active SessionPanel's header (passed via the paneToggles prop).
   const renderPaneToggles = () => {
     const hasSession = !!activeSession;
     const voiceEnabled = dockTermConfig?.voice?.enabled ?? false;
@@ -3152,7 +3113,6 @@ function App() {
     }
     return (
       <>
-        {renderQuantiOverlay()}
         {view === "settings" ? (
           <div className="flex flex-col h-screen w-screen" style={{ backgroundColor: "var(--bg)" }}>
             {renderTitleBar()}
@@ -3300,7 +3260,7 @@ function App() {
           <div
             style={{
               position: "fixed",
-              bottom: assistantOpen ? 608 : 20,
+              bottom: 20,
               right: 20,
               zIndex: 100001,
               transition: "bottom 0.2s ease",
@@ -3363,11 +3323,9 @@ function App() {
     );
   }
 
-  // Settings and diff wrap QuantAssistant so it stays mounted across all views
   if (view === "settings") {
     return (
       <>
-        {renderQuantiOverlay()}
         <div className="flex flex-col h-full w-full" style={{ backgroundColor: "var(--bg)" }}>
           {renderTitleBar()}
           <div className="flex-1 min-h-0 relative">
@@ -3383,7 +3341,6 @@ function App() {
   if (view === "diff" && diffSession) {
     return (
       <>
-        {renderQuantiOverlay()}
         <div className="flex flex-col h-full w-full" style={{ backgroundColor: "var(--bg)" }}>
           {renderTitleBar()}
           <div className="flex-1 min-h-0 relative">
@@ -3405,7 +3362,6 @@ function App() {
   // (sessions/terminals keep running in the background)
   return (
     <>
-      {renderQuantiOverlay()}
 
     <div className="flex flex-col h-full w-full" style={{ backgroundColor: "var(--bg)" }}>
       {renderTitleBar()}
@@ -3793,7 +3749,7 @@ function App() {
         <div
           style={{
             position: "fixed",
-            bottom: assistantOpen ? 608 : 20,
+            bottom: 20,
             right: 20,
             zIndex: 9999,
             transition: "bottom 0.2s ease",
