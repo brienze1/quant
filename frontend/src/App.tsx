@@ -269,6 +269,21 @@ function MobileTerminalPane({
   );
 }
 
+
+/**
+ * Returns prev with key set to list — or prev itself when the list is
+ * unchanged, so React skips the re-render. The 3s session poll fetches every
+ * repo and task; replacing state on each response re-rendered the whole app
+ * dozens of times per poll even when nothing had changed.
+ */
+function withList<T>(prev: Record<string, T[]>, key: string, list: T[]): Record<string, T[]> {
+  const current = prev[key];
+  if (current && current.length === list.length && JSON.stringify(current) === JSON.stringify(list)) {
+    return prev;
+  }
+  return { ...prev, [key]: list };
+}
+
 function App() {
   const [view, setView] = useState<View>("dashboard");
   const isMobile = useIsMobile();
@@ -600,7 +615,7 @@ function App() {
   const fetchSessionsForRepo = useCallback(async (repoId: string) => {
     try {
       const list = await api.listSessionsByRepo(repoId);
-      setSessionsByRepo((prev) => ({ ...prev, [repoId]: list ?? [] }));
+      setSessionsByRepo((prev) => withList(prev, repoId, list ?? []));
       return list ?? [];
     } catch (err) {
       console.error("failed to list sessions for repo:", err);
@@ -611,7 +626,7 @@ function App() {
   const fetchSessionsForTask = useCallback(async (taskId: string) => {
     try {
       const list = await api.listSessionsByTask(taskId);
-      setSessionsByTask((prev) => ({ ...prev, [taskId]: list ?? [] }));
+      setSessionsByTask((prev) => withList(prev, taskId, list ?? []));
       return list ?? [];
     } catch (err) {
       console.error("failed to list sessions for task:", err);
@@ -622,7 +637,7 @@ function App() {
   const fetchActions = useCallback(async (sessionId: string) => {
     try {
       const list = await api.getActions(sessionId);
-      setActionsBySession((prev) => ({ ...prev, [sessionId]: list ?? [] }));
+      setActionsBySession((prev) => withList(prev, sessionId, list ?? []));
     } catch (err) {
       console.error("failed to get actions:", err);
     }
@@ -1132,13 +1147,14 @@ function App() {
     const interval = setInterval(async () => {
       const currentRepos = reposRef.current;
       const currentTasks = tasksByRepoRef.current;
-      for (const repo of currentRepos) {
-        await fetchSessionsForRepo(repo.id);
-        const tasks = currentTasks[repo.id] ?? [];
-        for (const task of tasks) {
-          await fetchSessionsForTask(task.id);
-        }
-      }
+      // In parallel; unchanged lists keep their state object (see withList),
+      // so a quiet poll does not re-render the app.
+      await Promise.all(
+        currentRepos.flatMap((repo) => [
+          fetchSessionsForRepo(repo.id),
+          ...(currentTasks[repo.id] ?? []).map((task) => fetchSessionsForTask(task.id)),
+        ])
+      );
     }, 3000);
     return () => clearInterval(interval);
   }, [fetchSessionsForRepo, fetchSessionsForTask]);

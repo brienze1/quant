@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -340,10 +341,22 @@ You have persistent memory stored in ~/.quant/quanti/memory/:
 		_ = os.WriteFile(longTermPath, []byte("# Long-Term Memory\n\n_No entries yet._\n"), 0644)
 	}
 
+	// Memory consolidation is a paid model call; the UI asks for the
+	// assistant on every load, so it runs at most once per interval.
+	if consolidationDue(memDir, time.Now()) {
+		go runMemoryConsolidation(assistantDir, memDir)
+	}
+
+	// One assistant row is enough: reuse it rather than adding a row per UI
+	// load (they piled up by the thousands and slowed every session query).
+	if existing := s.reuseAssistantSession(model); existing != nil {
+		return existing, nil
+	}
+
 	now := time.Now()
 	session := entity.Session{
 		ID:              uuid.New().String(),
-		Name:            "__quanti__",
+		Name:            assistantSessionName,
 		Description:     "Quant Assistant",
 		SessionType:     sessiontype.Claude,
 		Status:          sessionstatus.Idle,
@@ -360,11 +373,59 @@ You have persistent memory stored in ~/.quant/quanti/memory/:
 		return nil, fmt.Errorf("failed to save assistant session: %w", err)
 	}
 
-	// Run memory consolidation in the background — completely separate from the chat session.
-	// This ensures Quanti's chat session starts immediately without waiting for file I/O.
-	go runMemoryConsolidation(assistantDir, memDir)
-
 	return &session, nil
+}
+
+// assistantSessionName is the reserved name of Quanti's session row.
+const assistantSessionName = "__quanti__"
+
+// consolidationInterval is how often Quanti's memory is consolidated.
+const consolidationInterval = 20 * time.Hour
+
+// consolidationDue reports whether Quanti's memory is due for consolidation,
+// and if so stamps the attempt so concurrent or repeated loads do not rerun it.
+func consolidationDue(memDir string, now time.Time) bool {
+	stamp := filepath.Join(memDir, ".last_consolidation")
+	if info, err := os.Stat(stamp); err == nil && now.Sub(info.ModTime()) < consolidationInterval {
+		return false
+	}
+	_ = os.WriteFile(stamp, []byte(now.Format(time.RFC3339)+"\n"), 0o644)
+	_ = os.Chtimes(stamp, now, now)
+	return true
+}
+
+// reuseAssistantSession returns the newest existing assistant row (with the
+// model brought up to date), deleting any older duplicates in the background.
+// It returns nil when there is none.
+func (s *sessionManagerService) reuseAssistantSession(model string) *entity.Session {
+	all, err := s.findSession.FindAll()
+	if err != nil {
+		return nil
+	}
+	var rows []entity.Session
+	for _, sess := range all {
+		if sess.Name == assistantSessionName && sess.RepoID == "" {
+			rows = append(rows, sess)
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].CreatedAt.After(rows[j].CreatedAt) })
+	keep := rows[0]
+	if keep.Model != model {
+		keep.Model = model
+		keep.UpdatedAt = time.Now()
+		_ = s.updateSession.Update(keep)
+	}
+	if stale := rows[1:]; len(stale) > 0 {
+		go func() {
+			for _, sess := range stale {
+				_ = s.deleteSession.Delete(sess.ID)
+			}
+		}()
+	}
+	return &keep
 }
 
 // runMemoryConsolidation fires off a background claude -p invocation to consolidate

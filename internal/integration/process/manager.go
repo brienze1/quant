@@ -412,8 +412,11 @@ func (m *processManager) Spawn(sessionID string, sessionType string, directory s
 	// Stream PTY output in a goroutine.
 	go func() {
 		buf := make([]byte, 32*1024)
-		var carry []byte     // buffer for incomplete UTF-8 sequences at chunk boundaries
-		var allOutput []byte // collect output to detect errors after exit
+		var carry []byte // buffer for incomplete UTF-8 sequences at chunk boundaries
+		// The start of the output, kept to detect a failed --resume after exit.
+		// Only the head matters (the CLI reports it right away); keeping the
+		// whole output here grew without bound for long-running sessions.
+		var startOutput []byte
 
 		for {
 			n, readErr := ptm.Read(buf)
@@ -426,12 +429,9 @@ func (m *processManager) Spawn(sessionID string, sessionType string, directory s
 					carry = nil
 				}
 
-				// Check for incomplete UTF-8 at the end.
-				// Find the last valid UTF-8 boundary.
-				validEnd := len(data)
-				for validEnd > 0 && !utf8.Valid(data[:validEnd]) {
-					validEnd--
-				}
+				// Hold back an incomplete UTF-8 sequence at the end of the chunk
+				// so a character split across reads is not mangled.
+				validEnd := len(data) - incompleteUTF8Tail(data)
 
 				// If the tail is an incomplete sequence, carry it over.
 				if validEnd < len(data) {
@@ -441,7 +441,9 @@ func (m *processManager) Spawn(sessionID string, sessionType string, directory s
 				}
 
 				if len(data) > 0 {
-					allOutput = append(allOutput, data...)
+					if room := startOutputCap - len(startOutput); room > 0 {
+						startOutput = append(startOutput, data[:min(room, len(data))]...)
+					}
 
 					cp.activity.recordOutput(data, time.Now())
 					cp.paste.observe(data)
@@ -480,7 +482,7 @@ func (m *processManager) Spawn(sessionID string, sessionType string, directory s
 
 		// If the process exited because the conversation ID doesn't exist,
 		// automatically respawn with --session-id (fresh start) instead of --resume.
-		if sessionType != "terminal" && conversationID != "" && strings.Contains(string(allOutput), "No conversation found") {
+		if sessionType != "terminal" && conversationID != "" && bytes.Contains(startOutput, []byte("No conversation found")) {
 			// Truncate the error output so it doesn't persist.
 			_ = os.Truncate(m.outputPath(sessionID), 0)
 
@@ -593,6 +595,32 @@ func (m *processManager) Resize(sessionID string, rows uint16, cols uint16) erro
 	}
 
 	return pty.Setsize(cp.ptm, &pty.Winsize{Rows: rows, Cols: cols})
+}
+
+// startOutputCap bounds how much of a session's first output is kept in memory
+// to recognise a failed resume.
+const startOutputCap = 64 * 1024
+
+// incompleteUTF8Tail returns how many bytes at the end of data are the start of
+// a multi-byte UTF-8 character that has not been fully read yet. Only the last
+// few bytes are inspected, so it is O(1) per chunk; invalid bytes elsewhere are
+// passed through rather than held back.
+func incompleteUTF8Tail(data []byte) int {
+	for i := 1; i <= utf8.UTFMax-1 && i <= len(data); i++ {
+		b := data[len(data)-i]
+		if b < 0x80 {
+			return 0 // ASCII: nothing pending
+		}
+		if utf8.RuneStart(b) {
+			// A lead byte i bytes from the end: pending if the rune it starts
+			// needs more bytes than are here.
+			if !utf8.FullRune(data[len(data)-i:]) {
+				return i
+			}
+			return 0
+		}
+	}
+	return 0
 }
 
 // maxReplayBytes caps the size of the session output replay returned to the
