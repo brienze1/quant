@@ -348,6 +348,11 @@ function App() {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(
     () => localStorage.getItem("quant:activeWorkspaceId") || "default"
   );
+  // The workspace the openTabIds state currently belongs to. It flips together
+  // with the tab swap on a workspace switch, so the foreign-tab sweep below
+  // never mistakes the previous workspace's tabs (still in state for one
+  // render) for strays.
+  const [tabsWorkspaceId, setTabsWorkspaceId] = useState<string>(activeWorkspaceId);
   const [workspaceDropdownOpen, setWorkspaceDropdownOpen] = useState(false);
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [jobGroups, setJobGroups] = useState<JobGroup[]>([]);
@@ -707,7 +712,21 @@ function App() {
       // Restore all open session tabs from persisted config
       try {
         const cfg = await api.getConfig();
-        const ids = cfg.openSessionIds ?? [];
+        // Persisted tabs span every workspace: only this workspace's sessions
+        // open here, the rest go back into their own workspace's tab set, and
+        // deleted sessions are dropped.
+        const restored = await Promise.all(
+          (cfg.openSessionIds ?? []).map((id) => api.getSession(id).catch(() => null)),
+        );
+        const ids: string[] = [];
+        for (const s of restored) {
+          if (!s) continue;
+          if (s.workspaceId && s.workspaceId !== activeWorkspaceId) {
+            fileTabIntoWorkspace(s.workspaceId, s.id, s.id === cfg.activeSessionId);
+          } else {
+            ids.push(s.id);
+          }
+        }
         for (const id of ids) {
           setOpenTabIds((prev) => prev.includes(id) ? prev : [...prev, id]);
         }
@@ -779,6 +798,7 @@ function App() {
         setActiveTabId(null);
         setSelectedSessionId(null);
       }
+      setTabsWorkspaceId(activeWorkspaceId);
       prevWorkspaceId.current = activeWorkspaceId;
     }
 
@@ -810,6 +830,41 @@ function App() {
   // Guards the initial hydration of the global voice pane flag from config.
   const voicePaneHydratedRef = useRef(false);
 
+  // The workspace a tab belongs to (a file tab follows its owning session), or
+  // null while the session is unknown or has no workspace.
+  function workspaceOfTab(id: string): string | null {
+    const session = findSession(sessionIdForTab(id), sessionsByRepo, sessionsByTask);
+    return session?.workspaceId || null;
+  }
+
+  // Add a tab to another workspace's saved tab set (created on demand).
+  function fileTabIntoWorkspace(ws: string, id: string, activate: boolean) {
+    const saved = tabsByWorkspace.current[ws] ?? { openTabIds: [], activeTabId: null, selectedSessionId: null };
+    const ids = saved.openTabIds.includes(id) ? saved.openTabIds : [...saved.openTabIds, id];
+    const active = activate || !saved.activeTabId ? id : saved.activeTabId;
+    tabsByWorkspace.current[ws] = { openTabIds: ids, activeTabId: active, selectedSessionId: sessionIdForTab(active) };
+  }
+
+  // Tabs only ever show the active workspace's sessions. Any tab whose session
+  // lives in another workspace (restored from config, opened from a toast, or
+  // its session was moved) is filed into that workspace's own tab set instead.
+  useEffect(() => {
+    if (tabsWorkspaceId !== activeWorkspaceId) return; // tab swap still pending
+    const foreign = openTabIds.filter((id) => {
+      const ws = workspaceOfTab(id);
+      return ws !== null && ws !== activeWorkspaceId;
+    });
+    if (foreign.length === 0) return;
+    for (const id of foreign) fileTabIntoWorkspace(workspaceOfTab(id)!, id, false);
+    const remaining = openTabIds.filter((id) => !foreign.includes(id));
+    setOpenTabIds((prev) => prev.filter((id) => !foreign.includes(id)));
+    if (activeTabId && foreign.includes(activeTabId)) {
+      const next = remaining[0] ?? null;
+      setActiveTabId(next);
+      setSelectedSessionId(next ? sessionIdForTab(next) : null);
+    }
+  }, [openTabIds, sessionsByRepo, sessionsByTask, activeWorkspaceId, tabsWorkspaceId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Persist open tabs and active tab to config whenever they change
   const tabsRestoredRef = useRef(false);
   useEffect(() => {
@@ -824,7 +879,13 @@ function App() {
       .then((cfg) => {
         // File tabs are NOT persisted across restarts: the Go config is typed
         // as session ids only, so filter file tab ids out of the write.
-        cfg.openSessionIds = openTabIds.filter((id) => !isFileTabId(id));
+        // Every workspace's tabs are persisted, not just the visible ones, so a
+        // restart restores each workspace's set (the startup sweep files the
+        // ids back into their own workspaces).
+        const others = Object.entries(tabsByWorkspace.current)
+          .filter(([ws]) => ws !== activeWorkspaceId)
+          .flatMap(([, t]) => t.openTabIds);
+        cfg.openSessionIds = [...new Set([...openTabIds, ...others])].filter((id) => !isFileTabId(id));
         cfg.activeSessionId =
           activeTabId && !isFileTabId(activeTabId) ? activeTabId : "";
         return api.saveConfig(cfg);
@@ -1411,6 +1472,14 @@ function App() {
   // --- tab handlers ---
 
   function handleOpenTab(id: string) {
+    // A session from another workspace opens in its own workspace: file the
+    // tab there and switch, rather than leaking it into this tab bar.
+    const ws = workspaceOfTab(id);
+    if (ws && ws !== activeWorkspaceId) {
+      fileTabIntoWorkspace(ws, id, true);
+      setActiveWorkspaceId(ws);
+      return;
+    }
     setOpenTabIds((prev) => {
       if (prev.includes(id)) return prev;
       return [...prev, id];
